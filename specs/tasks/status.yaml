@@ -341,7 +341,7 @@ tasks:
     critical: false
   T054:
     name: upgrade from dnd-kit/core to dnd-kit/react
-    status: pending
+    status: done
     depends: ~
     phase: 1
     critical: false
@@ -349,6 +349,129 @@ tasks:
     name: "column header: show count & drag to move"
     status: pending
     depends: ~
+    phase: 1
+    critical: false
+  T056:
+    name: Add generated-input testing tooling
+    status: pending
+    depends: ~
+    phase: 1
+    critical: true
+  T057:
+    name: DnD provider invariants and race matrix
+    status: pending
+    depends:
+      - T056
+    phase: 1
+    critical: true
+  T058:
+    name: Order-key and rebalance property tests
+    status: pending
+    depends:
+      - T056
+      - T006
+      - T010
+    phase: 1
+    critical: true
+  T059:
+    name: Cross-engine differential and fault pilot
+    status: pending
+    depends:
+      - T056
+    phase: 1
+    critical: false
+  T060:
+    name: Monte Carlo E2E extension and metamorphic relations
+    status: pending
+    depends:
+      - T056
+      - T057
+    phase: 1
+    critical: false
+  T061:
+    name: Mutation and fuzz CI gates
+    status: pending
+    depends:
+      - T056
+      - T058
+      - T063
+    phase: 1
+    critical: false
+  T062:
+    name: Migration convergence and fixture properties
+    status: pending
+    depends:
+      - T056
+      - T006
+      - T009
+      - T010
+    phase: 1
+    critical: true
+  T063:
+    name: Backend shared-module property tests
+    status: pending
+    depends:
+      - T056
+    phase: 1
+    critical: false
+  T064:
+    name: Backend stateful store model tests and differential rollout
+    status: pending
+    depends:
+      - T056
+      - T059
+      - T063
+    phase: 1
+    critical: false
+  T065:
+    name: Frontend fault injection E2E and contract properties
+    status: pending
+    depends:
+      - T056
+      - T057
+      - T059
+      - T064
+    phase: 1
+    critical: false
+  T066:
+    name: Pure frontend invariants and hook state models
+    status: pending
+    depends:
+      - T056
+    phase: 1
+    critical: false
+  T067:
+    name: Soak and stateful UI robustness
+    status: pending
+    depends:
+      - T056
+      - T060
+    phase: 1
+    critical: false
+  T068:
+    name: Keep testing analysis reproducible
+    status: pending
+    depends:
+      - T056
+      - T057
+      - T058
+      - T059
+      - T060
+      - T061
+      - T062
+      - T063
+      - T064
+      - T065
+      - T066
+      - T067
+      - T069
+    phase: 1
+    critical: false
+  T069:
+    name: Storybook property and visual snapshot tests
+    status: pending
+    depends:
+      - T056
     phase: 1
     critical: false
 phases:

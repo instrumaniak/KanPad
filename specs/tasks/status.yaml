@@ -339,6 +339,18 @@ tasks:
       - T051
     phase: 1
     critical: false
+  T054:
+    name: upgrade from dnd-kit/core to dnd-kit/react
+    status: pending
+    depends: ~
+    phase: 1
+    critical: false
+  T055:
+    name: "column header: show count & drag to move"
+    status: pending
+    depends: ~
+    phase: 1
+    critical: false
 phases:
   0: Architecture
   1: Observability

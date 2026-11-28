@@ -1,0 +1,687 @@
+{
+  "version": 1,
+  "description": "Durable source of truth for manual classifications and test recommendations. The SQLite DB is derived from this file plus git ls-files and is intentionally NOT committed.",
+  "overrides": {
+    "backend-rs/tests/README.md": {
+      "category": "doc-spec",
+      "layer": "backend",
+      "domain": "tests",
+      "test_kind": null,
+      "notes": "Test harness documentation, not executable test code."
+    },
+    "frontend/src/test-setup.ts": {
+      "category": "test",
+      "layer": "frontend",
+      "domain": "harness",
+      "test_kind": "harness",
+      "notes": "Vitest setup: PointerEvent / IntersectionObserver / getAnimations polyfills."
+    },
+    "frontend/src/mocks/handlers.ts": {
+      "category": "test",
+      "layer": "frontend",
+      "domain": "harness",
+      "test_kind": "fixture",
+      "notes": "MSW handlers used as fault-injection fixtures."
+    },
+    "frontend/e2e/dnd-monte-carlo.spec.ts": {
+      "category": "test",
+      "layer": "frontend",
+      "domain": "dnd",
+      "test_kind": "e2e",
+      "notes": "Seeded Monte Carlo DnD regression spec; replayable via fixed PRNG seed."
+    },
+    "specs/testing-strategies/scripts/analysis-inputs.json": {
+      "category": "doc-spec",
+      "layer": "shared",
+      "domain": "testing-strategies",
+      "test_kind": null,
+      "notes": "Committed analysis input; regenerated DB is derived."
+    }
+  },
+  "recommendation_rules": [
+    {
+      "id": "dnd-pure",
+      "pattern": "^frontend/src/features/cards/(drop-resolver|drag-over-cache)\\.ts$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P1",
+          "i": "Generated column/filter shapes always resolve to a valid anchor or an explicit blocked reason; anchor ids exist in the target column's visible cards",
+          "r": "Pure resolver laws are cheap to generate, but T054 records the resolver as unchanged — this cannot catch DOM-node duplication, so it is P1, not the ghost-bug guard.",
+          "e": "S",
+          "g": "DND-INVARIANTS"
+        },
+        {
+          "s": "metamorphic-testing",
+          "p": "P1",
+          "i": "Drag A->B then B->A restores the original order; filtered drag restricted to visible cards equals unfiltered drag",
+          "r": "Round-trip/reversibility relations on the pure resolver; needs a filter-active fixture to be reachable.",
+          "e": "S",
+          "g": "DND-INVARIANTS"
+        }
+      ]
+    },
+    {
+      "id": "dnd-context",
+      "pattern": "^frontend/src/features/cards/drag-drop-context\\.tsx$",
+      "recs": [
+        {
+          "s": "randomized-interaction-e2e",
+          "p": "P0",
+          "i": "DOM-node conservation across optimistic sort, React Query refetch and drag cancel: no duplicate [data-card-id] nodes and no orphaned React-owned wrappers",
+          "r": "T054 root cause was OptimisticSortingPlugin relocating React-owned DOM via insertAdjacentElement plus a refetch — a provider/component-level oracle, not a pure-resolver property.",
+          "e": "M",
+          "g": "DND-STATEFUL"
+        },
+        {
+          "s": "stateful-model-based",
+          "p": "P0",
+          "i": "Cache equals a reference model after every dragOver/drop/cancel/refetch sequence; no stale rAF write lands after dragEnd",
+          "r": "Ghost cards came from an interaction sequence between DOM relocation and React Query refetch, not a single call.",
+          "e": "L",
+          "g": "DND-STATEFUL"
+        },
+        {
+          "s": "race-scheduler",
+          "p": "P0",
+          "i": "All enumerated interleavings of batched dragOver, query refetch and drop keep exactly one copy of each card id",
+          "r": "Use vitest fake timers plus injected rAF/refetch/drop callbacks and a bounded schedule matrix; loom instruments Rust atomics and cannot observe React state.",
+          "e": "M",
+          "g": "DND-STATEFUL"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "An aborted, 429 or 500 reorder PATCH issued at drop leaves no ghost and converges to the authoritative cache state",
+          "r": "The move mutation happens at drop via mutateAsync; match method+URL so injected faults do not hit refetch GETs.",
+          "e": "M",
+          "g": "FAULT-E2E"
+        }
+      ]
+    },
+    {
+      "id": "dnd-handles",
+      "pattern": "^frontend/src/features/cards/(card-draggable|card)\\.tsx$|^frontend/src/features/columns/(column-card-list|column-droppable)\\.tsx$",
+      "recs": [
+        {
+          "s": "randomized-interaction-e2e",
+          "p": "P0",
+          "i": "Random mouse/keyboard drag sequences keep DOM and API in sync; no ghosts, dimmed leftovers or focus traps",
+          "r": "These components own sensor activation, focus recovery and virtualization pinning — all sequence-sensitive.",
+          "e": "M",
+          "g": "DND-MONTE"
+        },
+        {
+          "s": "mutation-testing",
+          "p": "P1",
+          "i": "Sensor constraint, pinning and no-op guard mutants are killed by the suite",
+          "r": "These guards are easy to weaken accidentally without breaking example-based tests.",
+          "e": "S",
+          "g": "MUTATION"
+        }
+      ]
+    },
+    {
+      "id": "board-sort-filter",
+      "pattern": "^frontend/src/features/boards/board-view/(board-list-sort|filter-cards-by-title|filter-columns-by-filters)\\.ts$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P1",
+          "i": "Sort/filter preserves the multiset of card ids, is idempotent, and is stable for equal keys",
+          "r": "Board list correctness under arbitrary titles/filters is expressible as algebraic laws.",
+          "e": "S",
+          "g": "PURE-INVARIANTS"
+        },
+        {
+          "s": "metamorphic-testing",
+          "p": "P1",
+          "i": "Adding a filter never adds results; clearing all filters restores the unfiltered order",
+          "r": "Filter monotonicity is a cheap relation that needs no fixed expected output.",
+          "e": "S",
+          "g": "PURE-INVARIANTS"
+        }
+      ]
+    },
+    {
+      "id": "pure-utils",
+      "pattern": "^frontend/src/features/cards/date-utils\\.ts$|^frontend/src/lib/(utils|error-messages|toast-helpers)\\.ts$|^frontend/src/features/labels/label-colors\\.ts$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P2",
+          "i": "parse/format round-trip, boundary dates, idempotent normalization, total behavior for arbitrary strings",
+          "r": "Small pure functions are the cheapest place to start property-based testing.",
+          "e": "S",
+          "g": "PURE-INVARIANTS"
+        }
+      ]
+    },
+    {
+      "id": "api-clients",
+      "pattern": "^frontend/src/features/[^/]+/[^/]+\\.api\\.ts$|^frontend/src/lib/api/(?!.*\\.(test|d)\\.ts)[^/]+\\.ts$",
+      "recs": [
+        {
+          "s": "contract-property",
+          "p": "P1",
+          "i": "Request payloads satisfy the shared schema for arbitrary valid inputs; error mapping is total and stable",
+          "r": "All API modules share ApiResponse/ApiError types; generated inputs can verify schema conformance.",
+          "e": "M",
+          "g": "CONTRACT-FAULT"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "500/429/abort/latency on each endpoint leaves the UI consistent and recovers on retry",
+          "r": "Optimistic cache updates need explicit degraded-network oracles.",
+          "e": "M",
+          "g": "FAULT-E2E"
+        }
+      ]
+    },
+    {
+      "id": "hooks",
+      "pattern": "^frontend/src/(?:features/[^/]+/use-|hooks/)(?!.*\\.test\\.)[^/]+\\.ts$",
+      "recs": [
+        {
+          "s": "stateful-model-based",
+          "p": "P1",
+          "i": "Hook state equals a reference model after arbitrary async sequences; no stale cache survives unmount or refetch",
+          "r": "React Query hooks combine cache, pagination and filters — classic stateful-test targets.",
+          "e": "M",
+          "g": "STATEFUL-UI"
+        }
+      ]
+    },
+    {
+      "id": "react-ui",
+      "pattern": "^frontend/src/(features|components|layouts)/(?!.*\\.(test|stories)\\.).*\\.tsx$",
+      "recs": [
+        {
+          "s": "test-quality-review",
+          "p": "P2",
+          "i": "Presentational components: confirm existing tests assert visible behavior; add randomized E2E only for stateful containers",
+          "r": "A blanket E2E recommendation for ~120 components is not tractable; review manually and promote only real state holders.",
+          "e": "S",
+          "g": "UI-ROBUSTNESS"
+        }
+      ]
+    },
+    {
+      "id": "react-ui-stateful",
+      "pattern": "^frontend/src/features/(cards/card-detail-panel|columns/column|boards/board-view/board-view|notes/(note-editor|note-detail)|checklists/checklist-section)\\.tsx$",
+      "recs": [
+        {
+          "s": "randomized-interaction-e2e",
+          "p": "P2",
+          "i": "Random interaction sequences never crash, lose data, or trap keyboard focus",
+          "r": "Stateful containers with existing integration specs are the tractable target for randomized UI interaction tests.",
+          "e": "M",
+          "g": "UI-ROBUSTNESS"
+        }
+      ]
+    },
+    {
+      "id": "css-visual",
+      "pattern": "^frontend/src/.*\\.css$",
+      "recs": [
+        {
+          "s": "visual-snapshot",
+          "p": "P2",
+          "i": "Drag highlight, blocked-drop outline and reduced-motion states render consistently across themes",
+          "r": "Drag feedback is CSS-driven and invisible to DOM-only assertions.",
+          "e": "S",
+          "g": "UI-ROBUSTNESS"
+        }
+      ]
+    },
+    {
+      "id": "storybook",
+      "pattern": "^frontend/src/.*\\.stories\\.tsx$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P2",
+          "i": "Arbitrary valid prop combinations render without crashes or invalid ARIA",
+          "r": "Stories already supply a render harness; generated args extend it cheaply.",
+          "e": "S",
+          "g": "UI-ROBUSTNESS"
+        }
+      ]
+    },
+    {
+      "id": "e2e-monte",
+      "pattern": "^frontend/e2e/dnd-monte-carlo\\.spec\\.ts$",
+      "recs": [
+        {
+          "s": "randomized-interaction-e2e",
+          "p": "P0",
+          "i": "Extend random sequences to columns, labels, checklists and notes; record skip counts and add a >100-card fixture plus a filter-active board before asserting coverage gates for unloaded-tail and filtered drops",
+          "r": "The current 10x50 unfiltered fixture cannot reach those branches; the same conservation oracle belongs on every mutating flow.",
+          "e": "M",
+          "g": "DND-MONTE"
+        },
+        {
+          "s": "test-quality-review",
+          "p": "P1",
+          "i": "Randomized assertions pin behavior: engagement, skip counts and API/DOM agreement are all asserted, not silently passed",
+          "r": "Mutation grading applies to the production resolver/context; this reviews the oracle itself.",
+          "e": "S",
+          "g": "MUTATION"
+        }
+      ]
+    },
+    {
+      "id": "e2e-perf",
+      "pattern": "^frontend/e2e/perf-.*\\.spec\\.ts$",
+      "recs": [
+        {
+          "s": "soak-random-workload",
+          "p": "P1",
+          "i": "Long random workloads introduce no heap growth, duplicate rows or render-count drift",
+          "r": "Soak tests catch leaks and accumulation that short perf specs cannot.",
+          "e": "M",
+          "g": "SOAK"
+        }
+      ]
+    },
+    {
+      "id": "e2e-general",
+      "pattern": "^frontend/e2e/.*\\.spec\\.ts$",
+      "recs": [
+        {
+          "s": "metamorphic-testing",
+          "p": "P1",
+          "i": "Reorder reversibility and filter monotonicity relations hold across random seeds (undo recreates entities with new ids, so it is not a reversibility relation)",
+          "r": "E2E exact-output oracles are brittle; relations remain valid as the app evolves.",
+          "e": "M",
+          "g": "METAMORPHIC"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "Degraded API responses never produce duplicate, orphaned or lost entities",
+          "r": "Network faults are user-visible in the browser and belong in E2E.",
+          "e": "M",
+          "g": "FAULT-E2E"
+        }
+      ]
+    },
+    {
+      "id": "frontend-tests",
+      "pattern": "^frontend/src/.*\\.test\\.tsx?$|^frontend/scripts/.*\\.test\\.mjs$",
+      "targets": ["test"],
+      "recs": [
+        {
+          "s": "test-quality-review",
+          "p": "P1",
+          "i": "Assertions pin observable behavior; no vacuous passing tests",
+          "r": "Mutation testing mutates production code, not test files; review test assertions directly.",
+          "e": "S",
+          "g": "MUTATION"
+        }
+      ]
+    },
+    {
+      "id": "frontend-harness",
+      "pattern": "^frontend/src/(test-setup\\.ts|mocks/.*)$",
+      "recs": [
+        {
+          "s": "fault-injection",
+          "p": "P2",
+          "i": "Harness can inject malformed, partial and delayed responses deterministically",
+          "r": "The MSW/Polyfill layer is what makes fault-injection tests reproducible.",
+          "e": "S",
+          "g": "FAULT-E2E"
+        }
+      ]
+    },
+    {
+      "id": "order-key",
+      "pattern": "^backend-rs/src/common/order_key\\.rs$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P0",
+          "i": "For arbitrary valid keys a < key_between(a,b) < b; keys_between returns n strictly ordered in-bounds keys; ascii_bin byte order equals value order",
+          "r": "Fractional sort keys are load-bearing for order; an off-by-one corrupts board ordering silently.",
+          "e": "M",
+          "g": "ORDER-KEYS"
+        },
+        {
+          "s": "stateful-model-based",
+          "p": "P0",
+          "i": "Thousands of random insertions/rebalances keep the sorted key list strictly increasing and stable",
+          "r": "Head/digit rollover bugs only appear after long operation sequences.",
+          "e": "L",
+          "g": "ORDER-KEYS"
+        },
+        {
+          "s": "fuzzing",
+          "p": "P2",
+          "i": "Arbitrary byte strings are rejected or handled without panic",
+          "r": "Validation is a parser boundary and a natural fuzz target.",
+          "e": "S",
+          "g": "FUZZ"
+        }
+      ]
+    },
+    {
+      "id": "rebalance",
+      "pattern": "^backend-rs/src/common/rebalance\\.rs$",
+      "recs": [
+        {
+          "s": "stateful-model-based",
+          "p": "P0",
+          "i": "On a throw-away tmpfs DB, two-phase rewrite never violates UNIQUE(parent, sort_key) for random key sets and concurrent inserts",
+          "r": "UNIQUE is database behavior; exercise it with ephemeral ports and per-test DB scoping, not a pure model.",
+          "e": "L",
+          "g": "ORDER-KEYS"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "A failure between park and final write rolls the transaction back (original keys untouched); a second run converges",
+          "r": "The park phase is inside the caller's transaction, so no intermediate parked state is externally observable.",
+          "e": "M",
+          "g": "FAULT-BACKEND"
+        }
+      ]
+    },
+    {
+      "id": "backend-common",
+      "pattern": "^backend-rs/src/common/(card_filters|pagination|validation|ids|time|retry|tx_retry|session_store|ownership|card_summary|label_seed)\\.rs$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P1",
+          "i": "LIKE escaping round-trips for arbitrary unicode; clamp/validation are total; offset pagination is stable for an unchanged snapshot and shift-on-insert is asserted explicitly",
+          "r": "Pagination is offset-based ((page-1)*limit), not keyset; no cursor stability property exists today.",
+          "e": "M",
+          "g": "BACKEND-PROPERTIES"
+        }
+      ]
+    },
+    {
+      "id": "backend-filter-fuzz",
+      "pattern": "^backend-rs/src/common/(card_filters|validation|ids)\\.rs$",
+      "recs": [
+        {
+          "s": "fuzzing",
+          "p": "P2",
+          "i": "Arbitrary unicode, NUL, emoji and very long strings never panic or produce unbound SQL",
+          "r": "Input-validation boundaries benefit from coverage-guided fuzzing.",
+          "e": "S",
+          "g": "FUZZ"
+        }
+      ]
+    },
+    {
+      "id": "backend-stores-pilot",
+      "pattern": "^backend-rs/src/features/(cards|auth)/store\\.rs$",
+      "recs": [
+        {
+          "s": "differential-testing",
+          "p": "P0",
+          "i": "MySQL 8.4 and MariaDB 11.4 agree on random operation sequences after normalizing volatile ids, timestamps and tokens; sort_key ordering and schema introspection are byte-identical",
+          "r": "Pilot the dual-engine harness on cards (sort-key/move) and auth (ownership) before rolling it out.",
+          "e": "L",
+          "g": "DB-DIFFERENTIAL"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P0",
+          "i": "Injected DB errors/timeouts never create duplicate or partially committed rows",
+          "r": "Transaction and retry behavior is the product's fault-tolerance core.",
+          "e": "L",
+          "g": "FAULT-BACKEND"
+        },
+        {
+          "s": "stateful-model-based",
+          "p": "P1",
+          "i": "Store state equals a reference model after random CRUD/move sequences",
+          "r": "Model-based store testing catches cross-operation inconsistencies.",
+          "e": "L",
+          "g": "BACKEND-STATEFUL"
+        }
+      ]
+    },
+    {
+      "id": "backend-stores",
+      "pattern": "^backend-rs/src/features/(?!cards/|auth/)[^/]+/store\\.rs$",
+      "recs": [
+        {
+          "s": "differential-testing",
+          "p": "P1",
+          "i": "Results agree on both engines after normalizing volatile fields, following the cards/auth pilot",
+          "r": "Roll out the proven pilot harness to the remaining stores.",
+          "e": "M",
+          "g": "DB-DIFFERENTIAL"
+        },
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "Injected DB errors/timeouts never create duplicate or partially committed rows",
+          "r": "Apply the pilot's fault schedule to remaining stores.",
+          "e": "M",
+          "g": "FAULT-BACKEND"
+        }
+      ]
+    },
+    {
+      "id": "backend-routes",
+      "pattern": "^backend-rs/src/features/[^/]+/routes\\.rs$",
+      "recs": [
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "Malformed payloads, injected auth failures and DB errors map to stable HTTP errors without panics",
+          "r": "Routes are the boundary where failures become client-visible errors.",
+          "e": "M",
+          "g": "FAULT-BACKEND"
+        },
+        {
+          "s": "differential-testing",
+          "p": "P1",
+          "i": "Identical requests produce identical status and normalized body shape on both engines (ids/timestamps/tokens excluded)",
+          "r": "Cross-engine drift often surfaces first at the HTTP boundary; error text is engine-specific, so compare codes not messages.",
+          "e": "M",
+          "g": "DB-DIFFERENTIAL"
+        }
+      ]
+    },
+    {
+      "id": "backend-types",
+      "pattern": "^backend-rs/src/features/[^/]+/types\\.rs$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P2",
+          "i": "serde round-trip holds for arbitrary valid field values; enum parsing is total",
+          "r": "Wire-format drift between Rust and TypeScript is a recurring risk.",
+          "e": "S",
+          "g": "BACKEND-PROPERTIES"
+        }
+      ]
+    },
+    {
+      "id": "backend-misc",
+      "pattern": "^backend-rs/src/(db|config|state|extract|error|metrics|admin|docs|lib|main|common/mod|features/mod)\\.rs$",
+      "recs": [
+        {
+          "s": "fault-injection",
+          "p": "P2",
+          "i": "Boot, config and DB failures surface actionable errors without panics",
+          "r": "Startup and configuration paths are rarely exercised by happy-path tests.",
+          "e": "S",
+          "g": "FAULT-BACKEND"
+        }
+      ]
+    },
+    {
+      "id": "backend-portability-tests",
+      "pattern": "^backend-rs/tests/api/(sql_portability|collation|sort_key_ordering|sort_key_migration|migrate_cli)\\.rs$",
+      "recs": [
+        {
+          "s": "differential-testing",
+          "p": "P0",
+          "i": "Same inputs on MySQL and MariaDB produce byte-identical sort_key ordering and schema introspection; other fields compared after normalizing volatile values",
+          "r": "Existing portability tests are example-based; random sequences widen their oracle without assuming byte-identical bodies.",
+          "e": "M",
+          "g": "DB-DIFFERENTIAL"
+        }
+      ]
+    },
+    {
+      "id": "backend-retry-test",
+      "pattern": "^backend-rs/tests/api/tx_retry\\.rs$",
+      "recs": [
+        {
+          "s": "fault-injection",
+          "p": "P0",
+          "i": "The existing fail-first/pass-retry trigger schedule creates exactly one row and no partial children",
+          "r": "tx_retry.rs already owns counted MyISAM-backed failure triggers; extend them to generated sequences.",
+          "e": "M",
+          "g": "FAULT-BACKEND"
+        }
+      ]
+    },
+    {
+      "id": "backend-fault-boundary-tests",
+      "pattern": "^backend-rs/tests/api/(throttle|errors|wire|proxy_headers|serve_boot)\\.rs$",
+      "recs": [
+        {
+          "s": "fault-injection",
+          "p": "P1",
+          "i": "Injected failures map to stable problem+json codes, proxy headers are honored and boot DB probes fail cleanly, without panics",
+          "r": "These modules cover error shapes, rate limits, XFF policy and boot probes — not retry/exactly-once.",
+          "e": "S",
+          "g": "FAULT-BACKEND"
+        }
+      ]
+    },
+    {
+      "id": "backend-snapshot-tests",
+      "pattern": "^backend-rs/tests/api/(golden|openapi_snapshot)\\.rs$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P2",
+          "i": "Generated valid entities serialize to contract-conformant documents",
+          "r": "Snapshot fixtures are hand-picked; generated cases cover the schema surface.",
+          "e": "S",
+          "g": "CONTRACT-FAULT"
+        }
+      ]
+    },
+    {
+      "id": "backend-api-tests",
+      "pattern": "^backend-rs/tests/api/.*\\.rs$|^backend-rs/tests/api\\.rs$",
+      "targets": ["test"],
+      "recs": [
+        {
+          "s": "test-quality-review",
+          "p": "P1",
+          "i": "Integration assertions pin observable API and DB state, not implementation details",
+          "r": "Mutation grading belongs on production modules; review the suite's oracle directly. ~38 of the 46 modules are integration tests.",
+          "e": "M",
+          "g": "MUTATION"
+        },
+        {
+          "s": "stateful-model-based",
+          "p": "P2",
+          "i": "Random API operation sequences stay consistent with a reference model",
+          "r": "Extends single-request integration tests to sequences.",
+          "e": "L",
+          "g": "BACKEND-STATEFUL"
+        }
+      ]
+    },
+    {
+      "id": "backend-fixtures",
+      "pattern": "^backend-rs/tests/fixtures/.*\\.sql$",
+      "recs": [
+        {
+          "s": "migration-property",
+          "p": "P1",
+          "i": "Fresh seed equals migrated seed; no duplicate ids or orphan rows",
+          "r": "Fixtures are the baseline for persistence assertions.",
+          "e": "S",
+          "g": "MIGRATION"
+        }
+      ]
+    },
+    {
+      "id": "migrations",
+      "pattern": "migrations/.*\\.sql$",
+      "recs": [
+        {
+          "s": "migration-property",
+          "p": "P0",
+          "i": "Fresh apply equals upgrade-from-previous on both DB engines; checksums stay stable; no data loss in either direction",
+          "r": "AGENTS.md requires exact reproducible migration behavior for dev/test/prod.",
+          "e": "L",
+          "g": "MIGRATION"
+        }
+      ]
+    },
+    {
+      "id": "load-scripts",
+      "pattern": "^scripts/load/.*",
+      "recs": [
+        {
+          "s": "soak-random-workload",
+          "p": "P1",
+          "i": "Sustained random traffic leaves no orphan rows, duplicate keys or unbounded latency",
+          "r": "Load scripts already generate traffic; add invariant checks to the generated data.",
+          "e": "M",
+          "g": "SOAK"
+        }
+      ]
+    },
+    {
+      "id": "tooling-scripts",
+      "pattern": "^scripts/.*(?<!\\.test)\\.(js|mjs|sh|py)$|^frontend/scripts/.*(?<!\\.test)\\.(mjs|sh|py)$",
+      "recs": [
+        {
+          "s": "property-based-testing",
+          "p": "P2",
+          "i": "Script calculations (budgets, registry checks) are total for arbitrary inputs",
+          "r": "Low-cost hardening of CI tooling.",
+          "e": "S",
+          "g": "PURE-INVARIANTS"
+        }
+      ]
+    },
+    {
+      "id": "catch-all",
+      "pattern": ".*",
+      "targets": ["source"],
+      "recs": [
+        {
+          "s": "mutation-testing",
+          "p": "P2",
+          "i": "Changed production lines have no surviving unexempted mutants",
+          "r": "Mutation testing mutates production code only; test files are handled by catch-all-test.",
+          "e": "S",
+          "g": "MUTATION"
+        }
+      ]
+    },
+    {
+      "id": "catch-all-test",
+      "pattern": ".*",
+      "targets": ["test"],
+      "recs": [
+        {
+          "s": "test-quality-review",
+          "p": "P2",
+          "i": "No specific generated strategy: confirm the test has a meaningful oracle and is not vacuous",
+          "r": "Default manual review for test files; mutation testing does not apply to test code.",
+          "e": "S",
+          "g": "MUTATION"
+        }
+      ]
+    }
+  ]
+}

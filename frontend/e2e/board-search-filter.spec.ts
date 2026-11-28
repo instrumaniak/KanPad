@@ -134,13 +134,15 @@ async function pointerDragToZone(
 
   await page.mouse.move(startX, startY);
   await page.mouse.down();
-  // Exceed MouseSensor's distance:5 activation constraint.
+  // Exceed PointerSensor's distance:5 activation constraint.
   await page.mouse.move(clampX(startX + 10), clampY(startY + 10), { steps: 5 });
   await page.mouse.move(
     clampX(toBox.x + toBox.width / 2),
     clampY(place === 'bottom' ? toBox.y + toBox.height - 30 : toBox.y + toBox.height / 2),
     { steps: 15 },
   );
+  // Prove the drag actually engaged before checking the live drop highlight.
+  await expect(page.locator('[data-dnd-overlay] > *')).toHaveCount(1, { timeout: 5000 });
   // The target column only outlines itself while the dnd-kit drag is live AND
   // over it — fails fast (5s) instead of at the drop assertion.
   await expect(zone).toHaveCSS('outline-style', 'solid', { timeout: 5000 });

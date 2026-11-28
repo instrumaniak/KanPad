@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useDndMonitor } from '@dnd-kit/core';
-import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { useDragDropMonitor } from '@dnd-kit/react';
 import { useVirtualizer, defaultRangeExtractor, type Range } from '@tanstack/react-virtual';
 import type { Card } from '../cards/use-cards';
 import { PerfProfiler } from '@/lib/perf-profiler';
@@ -28,15 +27,15 @@ interface ColumnCardListProps {
 
 export const ColumnCardList = memo(function ColumnCardList({ cards, columnId, boardId, totalCards, newCardId, filters }: ColumnCardListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  // Track only the active drag id. useDndContext() re-renders on every
-  // drag move/over; useDndMonitor fires callbacks without subscribing to
-  // high-frequency context updates.
+  // Track only the active drag id. The monitor fires callbacks without
+  // subscribing to high-frequency context updates. Modern dragEnd carries
+  // `canceled` (there is no onDragCancel), and both paths clear the pin.
   const [activeDragId, setActiveDragId] = useState<string | number | null>(null);
-  useDndMonitor({
-    onDragStart: (e) => setActiveDragId(e.active.id),
+  const monitorHandlers = useMemo<Parameters<typeof useDragDropMonitor>[0]>(() => ({
+    onDragStart: (event) => setActiveDragId(event.operation.source?.id ?? null),
     onDragEnd: () => setActiveDragId(null),
-    onDragCancel: () => setActiveDragId(null),
-  });
+  }), []);
+  useDragDropMonitor(monitorHandlers);
   // Focused row pinned in the virtual window — a focused, non-dragged row that
   // scrolls out of the window would otherwise unmount underneath the user and
   // drop focus to <body> (WCAG 2.4.3 focus order).
@@ -75,7 +74,6 @@ export const ColumnCardList = memo(function ColumnCardList({ cards, columnId, bo
     () => cardList.findIndex((c) => c.id === focusedCardId),
     [cardList, focusedCardId],
   );
-  const sortableIds = useMemo(() => cardList.map((c) => `card-${c.id}`), [cardList]);
   // Stable reference + string-typed fallback key (never a bare index that could
   // numerically collide with a card id).
   const getItemKey = useCallback(
@@ -120,42 +118,37 @@ export const ColumnCardList = memo(function ColumnCardList({ cards, columnId, bo
   return (
     <PerfProfiler id="ColumnCardList" meta={perfMeta}>
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto p-2 kanpad-column-scroll" data-testid="column-card-list-scroll">
-      <SortableContext
-        items={sortableIds}
-        strategy={verticalListSortingStrategy}
+      <div
+        ref={virtualizer.containerRef}
+        className="relative w-full"
+        data-card-count={cardList.length}
       >
-        <div
-          ref={virtualizer.containerRef}
-          className="relative w-full"
-          data-card-count={cardList.length}
-        >
-          {virtualItems.map((virtualRow) => {
-            const card = cardList[virtualRow.index];
-            if (!card) return null;
-            return (
-              <div
-                key={virtualRow.key}
-                ref={virtualizer.measureElement}
-                data-index={virtualRow.index}
-                data-testid="virtual-card-row"
-                className="absolute left-0 top-0 w-full"
-                onFocusCapture={() => setFocusedCardId(card.id)}
-                onBlurCapture={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setFocusedCardId(null);
-                  }
-                }}
-              >
-                <CardComponent
-                  card={card}
-                  index={virtualRow.index}
-                  isNew={card.id === newCardId}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </SortableContext>
+        {virtualItems.map((virtualRow) => {
+          const card = cardList[virtualRow.index];
+          if (!card) return null;
+          return (
+            <div
+              key={virtualRow.key}
+              ref={virtualizer.measureElement}
+              data-index={virtualRow.index}
+              data-testid="virtual-card-row"
+              className="absolute left-0 top-0 w-full"
+              onFocusCapture={() => setFocusedCardId(card.id)}
+              onBlurCapture={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setFocusedCardId(null);
+                }
+              }}
+            >
+              <CardComponent
+                card={card}
+                index={virtualRow.index}
+                isNew={card.id === newCardId}
+              />
+            </div>
+          );
+        })}
+      </div>
       {hasMore ? (
         <div className="px-1 pb-2">
           <div ref={sentinelRef} data-testid="column-cards-sentinel" />

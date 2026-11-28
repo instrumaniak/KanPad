@@ -37,11 +37,11 @@ vi.mock('@tanstack/react-virtual', () => ({
   defaultRangeExtractor: (range: unknown) => range,
 }));
 
-vi.mock('@dnd-kit/core', async () => {
-  const actual = await vi.importActual<typeof import('@dnd-kit/core')>('@dnd-kit/core');
+vi.mock('@dnd-kit/react', async () => {
+  const actual = await vi.importActual<typeof import('@dnd-kit/react')>('@dnd-kit/react');
   return {
     ...actual,
-    useDndMonitor: () => {},
+    useDragDropMonitor: () => {},
   };
 });
 

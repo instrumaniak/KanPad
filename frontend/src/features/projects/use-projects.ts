@@ -12,8 +12,10 @@ import { currentSessionEpoch } from '@/lib/query-client-reset';
 
 export function useProjects(query: ProjectsQuery = {}) {
   const { page: _page, ...rest } = query;
+  void _page; // page is supplied by useInfiniteQuery's pageParam
   const resolved = resolveProjectsQuery(rest);
   const { page: _resolvedPage, ...base } = resolved;
+  void _resolvedPage;
   return useInfiniteQuery({
     queryKey: ['projects', base],
     queryFn: ({ pageParam }) => fetchProjects({ ...base, page: pageParam }),

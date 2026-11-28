@@ -43,11 +43,11 @@ export const Column = memo(function Column({ column, boardId, nextColumnId, move
           the drop zone keeps the full column body below the header (empty
           columns would otherwise collapse their drop target to a stub). */}
       <ColumnDroppable columnId={column.id}>
-        {({ isOver }) => (
+        {({ isDropTarget }) => (
           <>
             <div
               className={`flex min-h-0 flex-col transition-colors ${
-                isOver ? 'bg-teal-500/10' : ''
+                isDropTarget ? 'bg-teal-500/10' : ''
               }`}
             >
               <ColumnCardList

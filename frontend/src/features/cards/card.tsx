@@ -1,4 +1,5 @@
 import { memo, useState, useRef } from 'react';
+import { useDragDropManager } from '@dnd-kit/react';
 import { PerfProfiler } from '@/lib/perf-profiler';
 import { useDeleteCard, useCreateCard, type Card as CardType } from './use-cards';
 import { CardDraggable } from './card-draggable';
@@ -107,6 +108,7 @@ export function Card({ card, index, isNew }: CardProps) {
   const createCardMutation = useCreateCard();
   const { toast } = useToast();
   const { showSuccess, showError } = useToastHelpers();
+  const dndManager = useDragDropManager();
 
   const openPanel = () => {
     setHasOpenedOnce(true);
@@ -185,6 +187,10 @@ export function Card({ card, index, isNew }: CardProps) {
   const handleContextMenuOpenChange = (open: boolean) => {
     setContextMenuOpen(open);
     if (open) {
+      // Radix opens at 700ms; the PointerSensor touch delay is 750ms. The
+      // Delay constraint does not re-check `disabled` when it fires, so abort
+      // any pending activation now — the menu wins, no drag starts.
+      dndManager?.dragOperation.controller?.abort();
       // Long-press on touch fires a synthetic click after; suppress clicks
       // only within a short window so later legitimate clicks still work.
       suppressUntilRef.current = Date.now() + 500;

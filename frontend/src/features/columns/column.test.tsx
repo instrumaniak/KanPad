@@ -17,16 +17,18 @@ vi.mock('./column-header', () => ({
   ),
 }));
 
+const droppableState = vi.hoisted(() => ({ isDropTarget: false }));
+
 vi.mock('./column-droppable', () => ({
   ColumnDroppable: ({
     columnId,
     children,
   }: {
     columnId: number;
-    children: (props: { isOver: boolean; setNodeRef: (node: HTMLElement | null) => void }) => React.ReactNode;
+    children: (props: { isDropTarget: boolean }) => React.ReactNode;
   }) => (
     <div data-testid="column-droppable" data-column-id={columnId}>
-      {children({ isOver: false, setNodeRef: vi.fn() })}
+      {children({ isDropTarget: droppableState.isDropTarget })}
     </div>
   ),
 }));
@@ -86,6 +88,7 @@ const baseColumn: ColumnType = {
 describe('Column', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    droppableState.isDropTarget = false;
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -125,6 +128,13 @@ describe('Column', () => {
     // DOM order (keyboard focus order) stays: scroller first, footer last.
     expect(zone.firstElementChild).not.toBe(input.parentElement);
     expect(zone.lastElementChild?.contains(input)).toBe(true);
+  });
+
+  it('keeps the teal highlight when isDropTarget is true (isOver rename)', () => {
+    droppableState.isDropTarget = true;
+    render(<Column column={baseColumn} />);
+    const wrapper = screen.getByTestId('column-droppable').firstElementChild as HTMLElement;
+    expect(wrapper.className).toContain('bg-teal-500/10');
   });
 
   it('keeps the card scroller content-sized (no flex-1) so the footer rides the content bottom', () => {

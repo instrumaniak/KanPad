@@ -125,18 +125,22 @@ monitoringTest.describe('Virtualized lists (T021/T051)', () => {
     await scrollContainer.evaluate((el) => { el.scrollTop = 0; });
     await expect(firstColumn.locator('[data-testid="virtual-card-row"]').first()).toContainText('Keyboard card 001');
 
-    const sortable = firstColumn.locator('div[aria-roledescription="sortable"]').first();
-    await sortable.focus();
-    await expect(sortable).toBeFocused();
+    // @dnd-kit/react Accessibility uses aria-roledescription="draggable" by
+    // default (legacy was "sortable"); selectors amended in T054. The focused
+    // element is the sortable wrapper (the DnD handle), while the inner card
+    // face keeps its own Enter/Space detail-panel handler.
+    const handle = firstColumn.locator('div[aria-roledescription="draggable"]').first();
+    await handle.focus();
+    await expect(handle).toBeFocused();
     await page.keyboard.press('Space');
-    await expect(firstColumn.locator('div[aria-roledescription="sortable"]').first()).toBeVisible();
+    await expect(firstColumn.locator('div[aria-roledescription="draggable"]').first()).toBeVisible();
 
     for (let i = 0; i < 24; i += 1) {
       await page.keyboard.press('ArrowDown');
     }
 
     const focusedRole = await page.evaluate(() => document.activeElement?.getAttribute('aria-roledescription'));
-    expect(focusedRole).toBe('sortable');
+    expect(focusedRole).toBe('draggable');
     const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '');
     expect(focusedText).toContain('Keyboard card 001');
 

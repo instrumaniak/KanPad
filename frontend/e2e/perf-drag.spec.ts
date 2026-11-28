@@ -110,7 +110,9 @@ monitoringTest.describe('Perf drag @perf', () => {
     const srcCol = columns.first();
     await srcCol.scrollIntoViewIfNeeded();
 
-    const srcCards = srcCol.locator('div[aria-roledescription="sortable"]');
+    // @dnd-kit/react Accessibility defaults to aria-roledescription="draggable"
+    // (legacy @dnd-kit/core used "sortable"). Selector amended in T054.
+    const srcCards = srcCol.locator('div[aria-roledescription="draggable"]');
     await srcCards.first().waitFor({ state: 'visible' });
     const srcCard = srcCards.first();
     await srcCard.scrollIntoViewIfNeeded();

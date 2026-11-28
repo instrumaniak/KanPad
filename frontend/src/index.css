@@ -469,6 +469,13 @@
   --pele-series-8: var(--label-pink);
 }
 
+/* T054: column drop highlight is set synchronously by the DnD provider so it
+   never flickers while React/signal updates batch during a pointer drag. */
+[data-testid="column-droppable"][data-drop-target] {
+  outline: 2px solid rgba(20, 184, 166, 0.5);
+  outline-offset: -2px;
+}
+
 /* === highlight.js minimal token palette (shared markdown renderer) ===
    var()-referenced: flips with the theme, no duplication. */
 .hljs { color: var(--text-primary); }

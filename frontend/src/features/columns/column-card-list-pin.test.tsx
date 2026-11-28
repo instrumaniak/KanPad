@@ -4,30 +4,33 @@ import { ColumnCardList } from './column-card-list';
 import type { Card } from '../cards/use-cards';
 
 // Simulate an in-flight drag. ColumnCardList tracks active drag id via
-// useDndMonitor callbacks (not useDndContext) to avoid high-frequency rerenders.
+// useDragDropMonitor callbacks (not the manager context) to avoid
+// high-frequency rerenders. Modern dragEnd carries `canceled`.
 const dndState = vi.hoisted(() => ({
   active: { id: 'card-3' } as { id: string | number } | null,
+  canceled: false,
+  endEvents: [] as Array<{ canceled: boolean }>,
 }));
 
-vi.mock('@dnd-kit/core', async (importOriginal) => {
+vi.mock('@dnd-kit/react', async (importOriginal) => {
   const React = await import('react');
-  const actual = await importOriginal<typeof import('@dnd-kit/core')>();
+  const actual = await importOriginal<typeof import('@dnd-kit/react')>();
   return {
     ...actual,
-    useDndMonitor: (handlers: {
-      onDragStart?: (e: { active: { id: string | number } }) => void;
-      onDragEnd?: (e: { active: { id: string | number } }) => void;
-      onDragCancel?: (e: { active: { id: string | number } }) => void;
+    useDragDropMonitor: (handlers: {
+      onDragStart?: (e: { operation: { source: { id: string | number } } }) => void;
+      onDragEnd?: (e: { operation: { source: { id: string | number } }; canceled: boolean }) => void;
     }) => {
       const prevActive = React.useRef<{ id: string | number } | null>(null);
       React.useEffect(() => {
         const curr = dndState.active;
         if (curr && !prevActive.current) {
-          handlers.onDragStart?.({ active: { id: curr.id } });
+          handlers.onDragStart?.({ operation: { source: { id: curr.id } } });
         } else if (!curr && prevActive.current) {
-          handlers.onDragEnd?.({ active: { id: prevActive.current.id } });
+          dndState.endEvents.push({ canceled: dndState.canceled });
+          handlers.onDragEnd?.({ operation: { source: { id: prevActive.current.id } }, canceled: dndState.canceled });
         } else if (curr && prevActive.current && curr.id !== prevActive.current.id) {
-          handlers.onDragStart?.({ active: { id: curr.id } });
+          handlers.onDragStart?.({ operation: { source: { id: curr.id } } });
         }
         prevActive.current = curr;
       });
@@ -74,6 +77,8 @@ describe('ColumnCardList — dragged row pinning (T021)', () => {
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, value: 140 });
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 320 });
     dndState.active = { id: 'card-3' };
+    dndState.canceled = false;
+    dndState.endEvents = [];
   });
   afterEach(() => {
     Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, value: 0 });
@@ -143,5 +148,19 @@ describe('ColumnCardList — dragged row pinning (T021)', () => {
     dndState.active = null;
     rerender(<ColumnCardList cards={[...cards]} />);
     expect(container.querySelector('[data-index="2"]')).toBeNull();
+  });
+
+  it('also drops the pin when the drag ends as canceled (event.canceled)', () => {
+    const { container, rerender } = render(<ColumnCardList cards={cards} />);
+    const scroller = container.querySelector('[data-testid="column-card-list-scroll"]') as HTMLElement;
+    scroller.scrollTop = 140 * 250;
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(container.querySelector('[data-index="2"]')).not.toBeNull();
+
+    dndState.active = null;
+    dndState.canceled = true;
+    rerender(<ColumnCardList cards={[...cards]} />);
+    expect(container.querySelector('[data-index="2"]')).toBeNull();
+    expect(dndState.endEvents).toEqual([{ canceled: true }]);
   });
 });

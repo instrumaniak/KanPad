@@ -5,28 +5,24 @@ import { DragDropContext } from './drag-drop-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Card } from './use-cards';
 
-// Create a mock state object that is accessible within the mock factory
 const mockSortableState = {
   isDragging: false,
+  isDropping: false,
 };
 
-// Mock dnd-kit hooks
-vi.mock('@dnd-kit/sortable', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@dnd-kit/sortable')>();
+vi.mock('@dnd-kit/react/sortable', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dnd-kit/react/sortable')>();
   return {
     ...actual,
     useSortable: vi.fn(() => ({
-      attributes: {},
-      listeners: {},
-      setNodeRef: vi.fn(),
-      transform: null,
-      transition: null,
+      ref: vi.fn(),
+      handleRef: vi.fn(),
       isDragging: mockSortableState.isDragging,
+      isDropping: mockSortableState.isDropping,
     })),
   };
 });
 
-// Mock use-cards hooks
 vi.mock('./use-cards', () => ({
   useAnchorMoveCard: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
 }));
@@ -58,6 +54,7 @@ const renderWithProviders = (component: React.ReactElement) => {
 describe('UI Feedback', () => {
   beforeEach(() => {
     mockSortableState.isDragging = false;
+    mockSortableState.isDropping = false;
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -81,33 +78,29 @@ describe('UI Feedback', () => {
         </CardDraggable>
       );
 
-      const draggableContainer = screen.getByText('Card Content').parentElement!;
-      expect(draggableContainer).toHaveStyle({ opacity: '0.5' });
+      expect(screen.getByText('Card Content').parentElement).toHaveStyle({ opacity: '0.5' });
     });
 
     it('has normal opacity when not dragging', () => {
-      mockSortableState.isDragging = false;
-
       render(
         <CardDraggable card={mockCard} index={0}>
           {() => <div>Card Content</div>}
         </CardDraggable>
       );
 
-      const draggableContainer = screen.getByText('Card Content').parentElement!;
-      expect(draggableContainer).toHaveStyle('opacity: 1');
+      expect(screen.getByText('Card Content').parentElement).toHaveStyle('opacity: 1');
     });
   });
 
   describe('DragOverlay Feedback', () => {
-    it('renders the drag overlay when a card is active (internal state check)', async () => {
-       renderWithProviders(
-         <DragDropContext boardId={1}>
-           <div>Content</div>
-         </DragDropContext>
-       );
-       // Basic mount check
-       expect(screen.getByText('Content')).toBeInTheDocument();
+    it('renders exactly one overlay host inside the provider', () => {
+      renderWithProviders(
+        <DragDropContext boardId={1}>
+          <div>Content</div>
+        </DragDropContext>
+      );
+      expect(screen.getByText('Content')).toBeInTheDocument();
+      expect(document.querySelectorAll('[data-dnd-overlay]')).toHaveLength(1);
     });
   });
 });

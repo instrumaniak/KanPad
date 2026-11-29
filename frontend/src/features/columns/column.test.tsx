@@ -12,10 +12,30 @@ vi.mock('./column-card-list', () => ({
 }));
 
 vi.mock('./column-header', () => ({
-  ColumnHeader: ({ column: col }: { column: ColumnType }) => (
-    <div data-testid="column-header">{col.name}</div>
+  ColumnHeader: ({ column: col, canReorder, handleRef }: {
+    column: ColumnType;
+    canReorder?: boolean;
+    handleRef?: (element: Element | null) => void;
+  }) => (
+    <div
+      data-testid="column-header"
+      data-can-reorder={String(canReorder)}
+      data-has-handle={String(!!handleRef)}
+    >
+      {col.name}
+    </div>
   ),
 }));
+
+const sortableInput = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+vi.mock('@dnd-kit/react/sortable', () => ({
+  useSortable: (input: Record<string, unknown>) => {
+    sortableInput.current = input;
+    return { ref: vi.fn(), handleRef: vi.fn(), isDragging: false };
+  },
+}));
+
+const droppableState = vi.hoisted(() => ({ isDropTarget: false }));
 
 vi.mock('./column-droppable', () => ({
   ColumnDroppable: ({
@@ -23,10 +43,10 @@ vi.mock('./column-droppable', () => ({
     children,
   }: {
     columnId: number;
-    children: (props: { isOver: boolean; setNodeRef: (node: HTMLElement | null) => void }) => React.ReactNode;
+    children: (props: { isDropTarget: boolean }) => React.ReactNode;
   }) => (
     <div data-testid="column-droppable" data-column-id={columnId}>
-      {children({ isOver: false, setNodeRef: vi.fn() })}
+      {children({ isDropTarget: droppableState.isDropTarget })}
     </div>
   ),
 }));
@@ -86,6 +106,7 @@ const baseColumn: ColumnType = {
 describe('Column', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    droppableState.isDropTarget = false;
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -102,6 +123,48 @@ describe('Column', () => {
   it('renders column header with name', () => {
     render(<Column column={baseColumn} />);
     expect(screen.getByTestId('column-header')).toHaveTextContent('To Do');
+  });
+
+  it('registers a column sortable with a namespaced id and collision separation', () => {
+    render(<Column column={baseColumn} index={1} />);
+    expect(sortableInput.current).toMatchObject({
+      id: 'column-order-1',
+      index: 1,
+      type: 'column',
+      accept: 'column',
+      data: { columnId: 1 },
+    });
+    expect(sortableInput.current!.plugins).toEqual([]);
+    expect(sortableInput.current).not.toHaveProperty('collisionDetector');
+    expect(sortableInput.current!.transition).toEqual({
+      duration: 250,
+      easing: 'cubic-bezier(0.25, 1, 0.5, 1)',
+    });
+  });
+
+  it('drops the column sortable transition for reduced-motion users', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    render(<Column column={baseColumn} index={0} />);
+    expect(sortableInput.current!.transition).toBeNull();
+  });
+
+  it('only wires the drag handle when reordering is available', () => {
+    const { rerender } = render(<Column column={baseColumn} index={0} canReorder={false} />);
+    expect(screen.getByTestId('column-header')).toHaveAttribute('data-can-reorder', 'false');
+    expect(screen.getByTestId('column-header')).toHaveAttribute('data-has-handle', 'false');
+    rerender(<Column column={baseColumn} index={0} canReorder />);
+    expect(screen.getByTestId('column-header')).toHaveAttribute('data-can-reorder', 'true');
+    expect(screen.getByTestId('column-header')).toHaveAttribute('data-has-handle', 'true');
   });
 
   it('renders card list with cards', () => {
@@ -125,6 +188,13 @@ describe('Column', () => {
     // DOM order (keyboard focus order) stays: scroller first, footer last.
     expect(zone.firstElementChild).not.toBe(input.parentElement);
     expect(zone.lastElementChild?.contains(input)).toBe(true);
+  });
+
+  it('keeps the teal highlight when isDropTarget is true (isOver rename)', () => {
+    droppableState.isDropTarget = true;
+    render(<Column column={baseColumn} />);
+    const wrapper = screen.getByTestId('column-droppable').firstElementChild as HTMLElement;
+    expect(wrapper.className).toContain('bg-teal-500/10');
   });
 
   it('keeps the card scroller content-sized (no flex-1) so the footer rides the content bottom', () => {

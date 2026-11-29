@@ -18,9 +18,10 @@ const meta = {
   title: 'Features/Cards/Card',
   component: Card,
   tags: ['autodocs'],
-  // Pre-existing component failures (T028 baseline): dnd-kit's sortable
-  // wrapper yields nested-interactive + label-content-name-mismatch.
-  // Default: 2 violations, New: 2.
+  // Pre-existing component failures (T028 baseline): the sortable wrapper
+  // (legacy @dnd-kit/core, now @dnd-kit/react) is a focusable button around the
+  // card face's own focusable button → nested-interactive + label-content-name-mismatch.
+  // Default: 2 violations, New: 2. Verified unchanged by T054's Storybook run.
   parameters: { a11y: { test: 'todo' } },
   args: { card: mockCard, index: 0 },
 } satisfies Meta<typeof Card>;

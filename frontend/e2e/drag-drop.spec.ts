@@ -251,6 +251,8 @@ monitoringTest.describe('Drag and Drop', () => {
 
     const labelInstances = page.getByText('Bug', { exact: true });
     await expect(labelInstances).toHaveCount(2);
+    // 0.5.3 renders one overlay host per provider; no portal/duplicate node.
+    await expect(page.locator('[data-dnd-overlay]')).toHaveCount(1);
 
     const originalOpacity = await cardButton.evaluate((el) => getComputedStyle(el.parentElement!).opacity);
     expect(originalOpacity).toBe('0.5');
@@ -259,6 +261,7 @@ monitoringTest.describe('Drag and Drop', () => {
     await page.waitForTimeout(800);
 
     await expect(labelInstances).toHaveCount(1);
+    await expect(page.locator('[data-dnd-overlay]')).toHaveCount(1);
 
     assertNoErrors(monitoring);
   });

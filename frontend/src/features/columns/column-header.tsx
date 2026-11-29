@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import { MoreHorizontal, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown, MoveHorizontal } from 'lucide-react';
+import { GripVertical, MoreHorizontal, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown, MoveHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useUpdateColumn, useDeleteColumn, useSortCards, useMoveAllCards, type Column } from './use-columns';
 import { useToastHelpers } from '@/lib/toast-helpers';
 import { useBreakpoint } from '@/hooks/use-breakpoint';
+import { columnAuthoritativeCount, columnCountLabel, formatColumnCount } from './column-count';
 import {
   Dialog,
   DialogContent,
@@ -17,9 +18,25 @@ interface ColumnHeaderProps {
   column: Column;
   moveTargets?: Array<Pick<Column, 'id' | 'name'>>;
   onDeleted?: () => void;
+  filterActive?: boolean;
+  /** Attach dnd-kit's handleRef to the grip button. Omitted when un-sortable. */
+  handleRef?: (element: Element | null) => void;
+  isDragging?: boolean;
+  /** A single column cannot be reordered, so the grip is hidden. */
+  canReorder?: boolean;
 }
 
-export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHeaderProps) {
+export function ColumnHeader({
+  column,
+  moveTargets = [],
+  onDeleted,
+  filterActive = false,
+  handleRef,
+  isDragging = false,
+  canReorder = true,
+}: ColumnHeaderProps) {
+  const authoritativeCount = columnAuthoritativeCount(column, filterActive);
+  const countLabel = columnCountLabel(authoritativeCount, filterActive);
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState(column.name);
   const [showMenu, setShowMenu] = useState(false);
@@ -131,30 +148,58 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
   const otherColumns = moveTargets.filter((c) => c.id !== column.id);
 
   return (
-    <div className="flex items-center justify-between px-3 py-2">
-      {isEditing ? (
-        <input
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          onBlur={handleSave}
-          onKeyDown={handleKeyDown}
-          autoFocus
-          onFocus={(e) => e.currentTarget.select()}
-          className={`flex-1 rounded border border-input bg-background px-2 py-1 text-sm font-semibold ${isMobile ? 'min-h-[48px]' : ''}`}
-        />
-      ) : (
+    <div className="flex items-center gap-1 px-2 py-2">
+      {canReorder && (
         <button
-          onClick={handleStartEdit}
-          className={`flex-1 truncate text-left text-sm font-semibold hover:bg-muted/50 rounded px-2 py-1 ${isMobile ? 'min-h-[48px]' : ''}`}
+          type="button"
+          ref={handleRef}
+          data-testid="column-drag-handle"
+          aria-label={`Reorder ${column.name} column`}
+          title="Drag to reorder column"
+          className={`inline-flex shrink-0 touch-none items-center justify-center rounded text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          } ${isMobile ? 'min-h-[48px] min-w-[48px]' : 'h-7 w-6'}`}
         >
-          {column.name}
+          <GripVertical className="h-4 w-4" aria-hidden="true" />
         </button>
       )}
+
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        {isEditing ? (
+          <input
+            value={editValue}
+            onChange={(e) => setEditValue(e.target.value)}
+            onBlur={handleSave}
+            onKeyDown={handleKeyDown}
+            autoFocus
+            onFocus={(e) => e.currentTarget.select()}
+            className={`min-w-0 flex-1 rounded border border-input bg-background px-2 py-1 text-sm font-semibold ${isMobile ? 'min-h-[48px]' : ''}`}
+          />
+        ) : (
+          <button
+            onClick={handleStartEdit}
+            className={`min-w-0 flex-1 truncate text-left text-sm font-semibold hover:bg-muted/50 rounded px-2 py-1 ${isMobile ? 'min-h-[48px]' : ''}`}
+          >
+            {column.name}
+          </button>
+        )}
+        {authoritativeCount > 0 ? (
+          <span data-testid="column-card-count" className="shrink-0 tabular-nums text-sm">
+            <span aria-hidden="true">{formatColumnCount(authoritativeCount)}</span>
+            <span className="sr-only">{countLabel}</span>
+          </span>
+        ) : filterActive ? (
+          // "No matches" must be distinguishable from an empty/unfiltered
+          // column for screen readers, even though the badge is hidden.
+          <span className="sr-only">{countLabel}</span>
+        ) : null}
+      </div>
 
       <div className="relative">
         <Button
           variant="ghost"
           size="icon-sm"
+          aria-label="Column actions"
           className={isMobile ? 'h-12 w-12' : 'h-7 w-7'}
           onClick={() => setShowMenu(!showMenu)}
         >
@@ -171,8 +216,11 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
             </button>
             <div className="relative">
               <button
-                onClick={() => setShowSortMenu(!showSortMenu)}
-                className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-sm hover:bg-accent ${isMobile ? 'min-h-[48px]' : ''}`}
+                onClick={() => !filterActive && setShowSortMenu(!showSortMenu)}
+                disabled={filterActive}
+                aria-disabled={filterActive}
+                title={filterActive ? 'Clear search and filters to sort cards' : undefined}
+                className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-sm ${filterActive ? 'cursor-not-allowed opacity-50' : 'hover:bg-accent'} ${isMobile ? 'min-h-[48px]' : ''}`}
               >
                 <span className="flex items-center gap-2">
                   <ArrowUpDown className="h-4 w-4" />
@@ -180,7 +228,7 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
                 </span>
                 <ChevronRight className="h-4 w-4" />
               </button>
-              {showSortMenu && (
+              {!filterActive && showSortMenu && (
                 <div ref={sortMenuRef} className={`absolute z-20 w-40 rounded-md border bg-popover p-1 shadow-md ${isMobile ? 'top-full left-0 mt-1' : 'left-full top-0 ml-1'}`}>
                   <button
                     onClick={() => handleSort('asc')}
@@ -202,8 +250,11 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
             {otherColumns.length > 0 && (
               <div className="relative">
                 <button
-                  onClick={() => setShowMoveMenu(!showMoveMenu)}
-                  className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-sm hover:bg-accent ${isMobile ? 'min-h-[48px]' : ''}`}
+                  onClick={() => !filterActive && setShowMoveMenu(!showMoveMenu)}
+                  disabled={filterActive}
+                  aria-disabled={filterActive}
+                  title={filterActive ? 'Clear search and filters to move all cards' : undefined}
+                  className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-sm ${filterActive ? 'cursor-not-allowed opacity-50' : 'hover:bg-accent'} ${isMobile ? 'min-h-[48px]' : ''}`}
                 >
                   <span className="flex items-center gap-2">
                     <MoveHorizontal className="h-4 w-4" />
@@ -211,7 +262,7 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
                   </span>
                   <ChevronRight className="h-4 w-4" />
                 </button>
-                {showMoveMenu && (
+                {!filterActive && showMoveMenu && (
                   <div ref={moveMenuRef} className={`absolute z-20 w-40 rounded-md border bg-popover p-1 shadow-md ${isMobile ? 'top-full left-0 mt-1' : 'left-full top-0 ml-1'}`}>
                     {otherColumns.map((col) => (
                       <button
@@ -225,6 +276,11 @@ export function ColumnHeader({ column, moveTargets = [], onDeleted }: ColumnHead
                   </div>
                 )}
               </div>
+            )}
+            {filterActive && (
+              <p className="px-2 py-1.5 text-xs text-muted-foreground" role="status">
+                Clear search and filters to sort or move cards.
+              </p>
             )}
             <button
               onClick={() => {

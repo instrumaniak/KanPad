@@ -149,6 +149,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/boards/{boardId}/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/boards/{boardId}/cards?page&limit&sort&order&search&labels&due_date&checklist → 200 Page<BoardCardListItem>`
+         *     (board-scoped list view; never selects TEXT — no `description` key, only
+         *     `has_description`; `checklist_progress` only when the card owns checklists).
+         *     `position` is the per-column computed position in stable column sort-key
+         *     order (0-based). `due_date` NULLs sort last in both directions (locked).
+         *     Filters are server-authoritative; `Page.total` is filtered.
+         *     Foreign/missing board → 404 (no oracle, never 403).
+         */
+        get: operations["list_board_cards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/boards/{boardId}/columns": {
         parameters: {
             query?: never;
@@ -157,10 +182,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /api/v1/boards/{boardId}/columns → 200 {data[]}` (nested unpaginated,
-         *     sort-key order, embeds card summaries — never `description` TEXT).
-         *     Foreign/missing board id → 404 (no oracle, never 403); garbage id → 400
-         *     `invalid-path` via `ValidPath`.
+         * `GET /api/v1/boards/{boardId}/columns?embed_limit=n&search=&labels=&due_date=&checklist= → 200 {data[]}`
+         *     (nested unpaginated, sort-key order, embeds first `embed_limit` matching
+         *     card summaries per column — never `description` TEXT; `total_cards` remains
+         *     authoritative unfiltered; `matching_cards` is filtered authoritative).
+         *     Invalid query values return 400 `validation-error` with `errors[]`.
+         *     Foreign/missing board id → 404 (no oracle, never 403).
          */
         get: operations["list_columns"];
         put?: never;
@@ -470,10 +497,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /api/v1/columns/{colId}/cards?page&limit → 200 Page<CardSummary>`
+         * `GET /api/v1/columns/{colId}/cards?page&limit&search&labels&due_date&checklist → 200 Page<CardSummary>`
          *     (sort-key order; never selects TEXT — no `description` key, only the
          *     `has_description` flag; `checklist_progress` only when the card owns
-         *     checklists). Foreign/missing column → 404 (no oracle, never 403).
+         *     checklists). Filters are server-authoritative; `Page.total` is filtered.
+         *     Foreign/missing column → 404 (no oracle, never 403).
          */
         get: operations["list_cards"];
         put?: never;
@@ -853,6 +881,59 @@ export interface components {
             label_id?: number | null;
         };
         /**
+         * @description Wire board-card list item: card summary fields plus `column_name`.
+         *     `position` is the per-column computed position in stable column sort-key
+         *     order (0-based), matching column-embed `CardSummary.position` semantics.
+         */
+        BoardCardListItem: {
+            checklist_progress?: components["schemas"]["ChecklistProgress"] | null;
+            /** @description Owning column id. */
+            column_id: components["schemas"]["ColumnId"];
+            /** @description Owning column name. */
+            column_name: string;
+            /** @description `created_at`, same shape. */
+            created_at: string;
+            /** @description `due_date` as `YYYY-MM-DDTHH:MM:SS.ffffffZ` (`null` when unset). */
+            due_date?: string | null;
+            /** @description Whether the card has a non-blank description (SQL `CASE`, never TEXT). */
+            has_description: boolean;
+            /** @description `cards.id` (`INT` ↔ `i32` newtype). */
+            id: components["schemas"]["CardId"];
+            /** @description Attached labels (`id` order). */
+            labels: components["schemas"]["CardLabelRef"][];
+            /**
+             * Format: int32
+             * @description Zero-based per-column position in stable column sort-key order.
+             */
+            position: number;
+            /** @description Card title. */
+            title: string;
+            /** @description `updated_at`, same shape. */
+            updated_at: string;
+        };
+        /**
+         * @description `GET /api/v1/boards/{boardId}/cards` query. Single validated DTO combining
+         *     pagination, sort, and T049 filters.
+         */
+        BoardCardsListQuery: {
+            /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+            checklist?: string | null;
+            /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+            due_date?: string | null;
+            /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+            labels?: string[];
+            /** @description Items per page (default 20, min 1, max 100). */
+            limit?: string | null;
+            /** @description Sort direction (`asc` | `desc`). */
+            order?: string | null;
+            /** @description 1-based page number (default 1). */
+            page?: string | null;
+            /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+            search?: string | null;
+            /** @description Sort key allowlist (`created_at` | `updated_at` | `due_date` | `title`). */
+            sort?: string | null;
+        };
+        /**
          * @description Success envelope for create/detail (`201 {data} + Location`, `200
          *     {data}`; no `message` key — dropped everywhere per `20-api-contract.md`).
          */
@@ -1103,6 +1184,24 @@ export interface components {
             data: components["schemas"]["ColumnResponse"];
         };
         /**
+         * @description `GET /api/v1/columns/{colId}/cards` query. Single validated DTO combining
+         *     pagination and T049 filters (avoids extractor composition friction).
+         */
+        ColumnCardsListQuery: {
+            /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+            checklist?: string | null;
+            /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+            due_date?: string | null;
+            /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+            labels?: string[];
+            /** @description Items per page (default 50, min 1, max 100). */
+            limit?: string | null;
+            /** @description 1-based page number (default 1). */
+            page?: string | null;
+            /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+            search?: string | null;
+        };
+        /**
          * Format: int32
          * @description Primary key of `columns`.
          */
@@ -1115,6 +1214,19 @@ export interface components {
             /** @description Board columns, sort-key order. */
             data: components["schemas"]["ColumnResponse"][];
         };
+        /** @description `GET /api/v1/boards/{boardId}/columns` query. */
+        ColumnListQuery: {
+            /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+            checklist?: string | null;
+            /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+            due_date?: string | null;
+            /** @description Max cards embedded per column (default 10, min 1, max 100). */
+            embed_limit?: string | null;
+            /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+            labels?: string[];
+            /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+            search?: string | null;
+        };
         /**
          * @description Wire column: scalars + nested card summaries (sort-key order, never
          *     `description` TEXT — see [`crate::common::card_summary`]).
@@ -1122,12 +1234,17 @@ export interface components {
         ColumnResponse: {
             /** @description Owning board id. */
             board_id: components["schemas"]["BoardId"];
-            /** @description Nested card summaries (sort-key order). */
+            /** @description Nested card summaries (sort-key order; first N embedded, rest via pagination). */
             cards: components["schemas"]["CardSummary"][];
             /** @description `created_at` as `YYYY-MM-DDTHH:MM:SS.ffffffZ` (server pinned UTC). */
             created_at: string;
             /** @description `columns.id` (`INT` ↔ `i32` newtype). */
             id: components["schemas"]["ColumnId"];
+            /**
+             * Format: int64
+             * @description Matching cards in this column under active filters (equals `total_cards` when no filter).
+             */
+            matching_cards: number;
             /** @description Column name. */
             name: string;
             /**
@@ -1135,6 +1252,11 @@ export interface components {
              * @description Zero-based position (computed; sort-key order on the wire).
              */
             position: number;
+            /**
+             * Format: int64
+             * @description Total cards in this column (authoritative, unfiltered; may exceed `cards.len()`).
+             */
+            total_cards: number;
             /** @description `updated_at`, same shape. */
             updated_at: string;
         };
@@ -1382,6 +1504,54 @@ export interface components {
          * @description Primary key of `notes`.
          */
         NoteId: number;
+        /**
+         * @description Paginated list envelope. `total` is the full count for the applied
+         *     filters, not the length of this page.
+         */
+        Page_BoardCardListItem: {
+            /** @description Items on this page. */
+            data: {
+                checklist_progress?: components["schemas"]["ChecklistProgress"] | null;
+                /** @description Owning column id. */
+                column_id: components["schemas"]["ColumnId"];
+                /** @description Owning column name. */
+                column_name: string;
+                /** @description `created_at`, same shape. */
+                created_at: string;
+                /** @description `due_date` as `YYYY-MM-DDTHH:MM:SS.ffffffZ` (`null` when unset). */
+                due_date?: string | null;
+                /** @description Whether the card has a non-blank description (SQL `CASE`, never TEXT). */
+                has_description: boolean;
+                /** @description `cards.id` (`INT` ↔ `i32` newtype). */
+                id: components["schemas"]["CardId"];
+                /** @description Attached labels (`id` order). */
+                labels: components["schemas"]["CardLabelRef"][];
+                /**
+                 * Format: int32
+                 * @description Zero-based per-column position in stable column sort-key order.
+                 */
+                position: number;
+                /** @description Card title. */
+                title: string;
+                /** @description `updated_at`, same shape. */
+                updated_at: string;
+            }[];
+            /**
+             * Format: int32
+             * @description Items per page (echoes `limit`).
+             */
+            limit: number;
+            /**
+             * Format: int32
+             * @description 1-based page number (echoes [`crate::extract::PaginationParams::page`]).
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Total items across all pages.
+             */
+            total: number;
+        };
         /**
          * @description Paginated list envelope. `total` is the full count for the applied
          *     filters, not the length of this page.
@@ -1761,13 +1931,27 @@ export interface components {
         };
         /**
          * @description `PATCH /api/v1/cards/{id}` body (T24a scalars-only handler; T24b adds
-         *     move semantics for `column_id`/`position`).
+         *     move semantics for `column_id`/`position`; T053 adds anchor-based move
+         *     semantics via `before_card_id`/`after_card_id`).
          */
         UpdateCardInput: {
             /**
              * Format: int32
-             * @description Target column id for cross-column moves (`>= 1`; T24b owns it —
-             *     the T24a handler ignores it).
+             * @description Place moving card immediately after this anchor card in the resolved
+             *     target column. Mutually exclusive with `position`/`before_card_id`.
+             */
+            after_card_id?: number | null;
+            /**
+             * Format: int32
+             * @description Place moving card immediately before this anchor card in the resolved
+             *     target column. Mutually exclusive with `position`/`after_card_id`.
+             */
+            before_card_id?: number | null;
+            /**
+             * Format: int32
+             * @description Target column id for cross-column moves (`>= 1`). Required for
+             *     cross-column anchor/append moves; backend does not infer target from
+             *     anchor id.
              */
             column_id?: number | null;
             /** @description Card description (`<= 10_000` chars); explicit `null` clears. */
@@ -1776,8 +1960,8 @@ export interface components {
             due_date?: string | null;
             /**
              * Format: int32
-             * @description Target position (clamped in store, never 400; T24b owns it — the T24a
-             *     handler ignores it).
+             * @description Target position (clamped in store, never 400). Mutually exclusive with
+             *     `before_card_id`/`after_card_id`; `null` is treated as absent.
              */
             position?: number | null;
             /** @description Card title: present means non-blank, `<= 255` chars. */
@@ -2118,11 +2302,86 @@ export interface operations {
             };
         };
     };
+    list_board_cards: {
+        parameters: {
+            query?: {
+                /** @description 1-based page number (default 1). */
+                page?: string;
+                /** @description Items per page (default 20, min 1, max 100). */
+                limit?: string;
+                /** @description Sort key allowlist (`created_at` | `updated_at` | `due_date` | `title`). */
+                sort?: string;
+                /** @description Sort direction (`asc` | `desc`). */
+                order?: string;
+                /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+                search?: string;
+                /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+                labels?: string[];
+                /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+                due_date?: string;
+                /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+                checklist?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Board id */
+                boardId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Board cards page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_BoardCardListItem"];
+                };
+            };
+            /** @description Invalid board id, pagination, or query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Board not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_columns: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Max cards embedded per column (default 10, min 1, max 100). */
+                embed_limit?: string;
+                /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+                search?: string;
+                /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+                labels?: string[];
+                /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+                due_date?: string;
+                /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+                checklist?: string;
+            };
             header?: never;
-            path?: never;
+            path: {
+                /** @description Board id */
+                boardId: number;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -2132,9 +2391,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ColumnListBody"];
+                };
             };
-            /** @description Invalid board id */
+            /** @description Invalid board id or query */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2969,9 +3230,25 @@ export interface operations {
     };
     list_cards: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 1-based page number (default 1). */
+                page?: string;
+                /** @description Items per page (default 50, min 1, max 100). */
+                limit?: string;
+                /** @description Case-insensitive title search (trimmed; empty/whitespace = no filter). */
+                search?: string;
+                /** @description Repeated label IDs (AND semantics). `?labels=1&labels=2`. */
+                labels?: string[];
+                /** @description Due-date filter (`overdue` | `today` | `this_week` | `no_date`). */
+                due_date?: string;
+                /** @description Checklist filter (`with` | `complete` | `incomplete`). */
+                checklist?: string;
+            };
             header?: never;
-            path?: never;
+            path: {
+                /** @description Column id */
+                colId: number;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -2981,9 +3258,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Page_CardSummary"];
+                };
             };
-            /** @description Invalid column id or pagination */
+            /** @description Invalid column id, pagination, or query */
             400: {
                 headers: {
                     [name: string]: unknown;

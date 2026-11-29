@@ -37,11 +37,11 @@ vi.mock('@tanstack/react-virtual', () => ({
   defaultRangeExtractor: (range: unknown) => range,
 }));
 
-vi.mock('@dnd-kit/core', async () => {
-  const actual = await vi.importActual<typeof import('@dnd-kit/core')>('@dnd-kit/core');
+vi.mock('@dnd-kit/react', async () => {
+  const actual = await vi.importActual<typeof import('@dnd-kit/react')>('@dnd-kit/react');
   return {
     ...actual,
-    useDndMonitor: () => {},
+    useDragDropMonitor: () => {},
   };
 });
 
@@ -73,6 +73,8 @@ vi.mock('../../columns/use-columns', () => ({
   useDeleteColumn: () => ({ mutate: vi.fn(), isPending: false }),
   useSortCards: () => ({ mutate: vi.fn(), isPending: false }),
   useMoveAllCards: () => ({ mutate: vi.fn(), isPending: false }),
+  useLoadMoreColumnCards: () => ({ loadMore: vi.fn(), isFetching: false }),
+  COLUMN_CARD_PAGE_SIZE: 50,
 }));
 
 vi.mock('../../cards/drag-drop-context', () => ({

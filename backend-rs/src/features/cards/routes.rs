@@ -10,25 +10,29 @@ use axum::{
 
 use crate::{
     common::{
+        card_filters::{check_labels_visible_to_user, due_date_boundaries_now},
         card_summary::CardSummary,
-        ownership::{check_column_owned, check_label_owned},
+        ownership::{check_board_owned, check_column_owned, check_label_owned},
         pagination::Page,
     },
     error::{AppError, Internal},
-    extract::{AuthSession, PaginationParams, ValidJson, ValidPath},
+    extract::{AuthSession, ValidJson, ValidPath},
     state::AppState,
 };
 
 use super::{
     store::{
-        CardPatch, apply_card_patch, count_cards_in_column, delete_card_label_link,
-        delete_card_row, fetch_card_keys_in_column, fetch_card_owned, fetch_card_page,
-        fetch_card_spot_for_update, fetch_detail_checklists, fetch_detail_items,
-        fetch_detail_labels, fetch_last_sort_key_for_update, fetch_page_labels,
-        fetch_page_progress, insert_card, insert_card_label_link, point_move_card, to_detail,
-        to_summaries,
+        CardPatch, apply_card_patch, count_board_cards, count_cards_in_column,
+        delete_card_label_link, delete_card_row, fetch_board_card_page, fetch_card_keys_in_column,
+        fetch_card_owned, fetch_card_page, fetch_card_spot_for_update, fetch_detail_checklists,
+        fetch_detail_items, fetch_detail_labels, fetch_last_sort_key_for_update, fetch_page_labels,
+        fetch_page_progress, hydrate_board_card_items, insert_card, insert_card_label_link,
+        point_move_card, to_detail, to_summaries,
     },
-    types::{AttachLabelInput, CardBody, CreateCardInput, UpdateCardInput, parse_due_date},
+    types::{
+        AttachLabelInput, BoardCardListItem, BoardCardsListQuery, CardBody, ColumnCardsListQuery,
+        CreateCardInput, UpdateCardInput, parse_due_date,
+    },
 };
 use crate::common::{
     order_key::{clamp_position, key_between, key_for_index, needs_rebalance},
@@ -56,6 +60,7 @@ pub fn router() -> axum::Router<crate::state::AppState> {
             put(attach_card_label).delete(detach_card_label),
         )
         .route("/columns/{colId}/cards", get(list_cards))
+        .route("/boards/{boardId}/cards", get(list_board_cards))
 }
 
 /// Load a card's detail nests (labels + checklists + items) and render the
@@ -223,6 +228,29 @@ pub async fn update_card(
                 .transpose()
         })
         .transpose()?;
+
+    // T053: anchor/position mutual exclusivity — evaluate before any DB work.
+    let move_field_names: Vec<&str> = [
+        input.position.is_some().then_some("position"),
+        input.before_card_id.is_some().then_some("before_card_id"),
+        input.after_card_id.is_some().then_some("after_card_id"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if move_field_names.len() > 1 {
+        return Err(AppError::Validation(
+            move_field_names
+                .into_iter()
+                .map(|field| crate::error::FieldError {
+                    field: field.to_string(),
+                    message: "position, before_card_id, and after_card_id are mutually exclusive"
+                        .to_string(),
+                })
+                .collect(),
+        ));
+    }
+
     let patch = CardPatch {
         title: input.title.as_deref(),
         description: input
@@ -231,15 +259,20 @@ pub async fn update_card(
             .map(|nullable| nullable.as_deref()),
         due_date,
     };
-    // Any `column_id`/`position` key (even explicit same-column/same-position)
-    // takes the move path; scalars-only bodies keep the T24a short path.
-    if input.column_id.is_some() || input.position.is_some() {
+    // Any move key takes the move path; scalars-only bodies keep the short path.
+    let has_move = input.column_id.is_some()
+        || input.position.is_some()
+        || input.before_card_id.is_some()
+        || input.after_card_id.is_some();
+    if has_move {
         move_card(
             &state.pool,
             user_id,
             id,
             input.column_id,
             input.position,
+            input.before_card_id,
+            input.after_card_id,
             patch,
         )
         .await?;
@@ -256,32 +289,32 @@ pub async fn update_card(
     Ok(Json(load_detail(&state.pool, row).await?))
 }
 
+fn anchor_scope_error(field: &'static str) -> AppError {
+    AppError::Validation(vec![crate::error::FieldError {
+        field: field.to_string(),
+        message: "must be a card in the target column".to_string(),
+    }])
+}
+
 /// Move/reorder worker for [`update_card`]: single-row writes + point update
 /// in a short tx (the moving row re-reads under `FOR UPDATE` so a same-card
 /// race restarts the tx instead of writing unlocked — see store docs).
-/// `target_column` is `None` for same-column reorders; `requested` is `None`
-/// for cross-column appends (the end of the target). Scalar `patch` applies
-/// in the same tx after the move. The tx runs at `READ COMMITTED` (set
-/// before `BEGIN` — MySQL rejects the statement inside a transaction with
-/// error 1568) and transient lock failures (`1213` deadlock / `1205`
-/// lock-wait timeout / scoped `1062` on a `UQ_*_sort_key` unique index) are
-/// retried up to [`MAX_ATTEMPTS`] inside the shared `with_tx_retry` kernel —
-/// exhaustion surfaces at the boundary as 503 + `Retry-After: 2`. A
-/// same-card race returns `Restart`, which the kernel passes through
-/// UNRETRIED (after rollback); the bounded worker loop restarts the tx with
-/// fresh reads instead of burning the lock-retry budget on a logical
-/// conflict.
+/// `target_column` is `None` for same-column reorders. Anchor fields resolve
+/// against the target column's `others` snapshot in the same tx (no-oracle).
+/// Scalar `patch` applies in the same tx after the move. The tx runs at
+/// `READ COMMITTED` and transient lock failures (`1213`/`1205`/scoped `1062`)
+/// are retried by the shared kernel; same-card race returns `Restart`.
+#[allow(clippy::too_many_arguments)]
 async fn move_card(
     pool: &sqlx::MySqlPool,
     user_id: i32,
     id: i32,
     target_column: Option<i32>,
     requested: Option<i32>,
+    before_card_id: Option<i32>,
+    after_card_id: Option<i32>,
     patch: CardPatch<'_>,
 ) -> Result<(), AppError> {
-    // A same-card race (the card changed columns between our read and our
-    // locks) restarts the whole tx; bounded — exhaustion is unreachable in
-    // practice (it needs a concurrent move of the SAME card on every try).
     for _attempt in 0..MAX_ATTEMPTS {
         match with_tx_retry_restartable(pool, TxRetryOpts::default(), |mut tx| async move {
             let owned = fetch_card_owned(&mut *tx, user_id, id).await?;
@@ -293,28 +326,35 @@ async fn move_card(
             let (fresh_column, fresh_sort_key) =
                 fetch_card_spot_for_update(&mut *tx, user_id, id).await?;
             if fresh_column != source {
-                // Same-card race: the card left `source` after our read, so
-                // our lock covers the wrong column — roll back and restart
-                // with fresh values rather than writing against an unlocked
-                // column.
                 return Ok((tx, TxOutcome::Restart));
             }
-            // Sibling keys of the TARGET (excluding the moving card). Neighbor
-            // reads stay unlocked (D3: last-write-wins for concurrent same-gap
-            // drops; the unique index breaks true same-key races).
             let others = fetch_card_keys_in_column(&mut *tx, target, Some(id)).await?;
             let others_len =
                 i32::try_from(others.len()).map_err(|_| AppError::Internal(Internal))?;
-            let others_keys: Vec<&str> = others.iter().map(|(_, key)| key.as_str()).collect();
-            let fresh_index = others_keys
-                .iter()
-                .filter(|key| **key < fresh_sort_key.as_str())
-                .count();
-            let target_index = match requested {
-                Some(requested) => clamp_position(requested, others_len) as usize,
-                None if target == source => fresh_index,
-                None => others.len(),
+            let target_index = if let Some(anchor_id) = before_card_id {
+                others
+                    .iter()
+                    .position(|(card_id, _)| *card_id == anchor_id)
+                    .ok_or_else(|| anchor_scope_error("before_card_id"))?
+            } else if let Some(anchor_id) = after_card_id {
+                others
+                    .iter()
+                    .position(|(card_id, _)| *card_id == anchor_id)
+                    .ok_or_else(|| anchor_scope_error("after_card_id"))?
+                    + 1
+            } else if let Some(requested) = requested {
+                clamp_position(requested, others_len) as usize
+            } else if target == source {
+                let others_keys: Vec<&str> = others.iter().map(|(_, key)| key.as_str()).collect();
+                others_keys
+                    .iter()
+                    .filter(|key| **key < fresh_sort_key.as_str())
+                    .count()
+            } else {
+                others.len()
             };
+
+            let others_keys: Vec<&str> = others.iter().map(|(_, key)| key.as_str()).collect();
             let sort_key = key_for_index(&others_keys, target_index)?;
             point_move_card(&mut *tx, id, target, &sort_key).await?;
             if needs_rebalance(&sort_key) {
@@ -327,9 +367,6 @@ async fn move_card(
         {
             TxOutcome::Done(()) => return Ok(()),
             TxOutcome::Restart => {
-                // The kernel already rolled the tx back. A logical conflict
-                // is not a lock conflict — no backoff, no lock-retry budget;
-                // just restart with fresh values.
                 continue;
             }
         }
@@ -496,48 +533,112 @@ pub async fn delete_card(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/v1/columns/{colId}/cards?page&limit → 200 Page<CardSummary>`
+/// `GET /api/v1/columns/{colId}/cards?page&limit&search&labels&due_date&checklist → 200 Page<CardSummary>`
 /// (sort-key order; never selects TEXT — no `description` key, only the
 /// `has_description` flag; `checklist_progress` only when the card owns
-/// checklists). Foreign/missing column → 404 (no oracle, never 403).
+/// checklists). Filters are server-authoritative; `Page.total` is filtered.
+/// Foreign/missing column → 404 (no oracle, never 403).
 #[utoipa::path(
     get,
     path = "/api/v1/columns/{colId}/cards",
+    params(
+        ("colId" = i32, Path, description = "Column id"),
+        ColumnCardsListQuery
+    ),
     responses(
-        (status = 200, description = "Column cards page"),
-        (status = 400, description = "Invalid column id or pagination"),
+        (status = 200, description = "Column cards page", body = Page<CardSummary>),
+        (status = 400, description = "Invalid column id, pagination, or query"),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "Column not found")
     )
 )]
-#[tracing::instrument(skip(state, auth))]
+#[tracing::instrument(skip(state, auth, query))]
 pub async fn list_cards(
     State(state): State<AppState>,
     auth: AuthSession,
     ValidPath(column_id): ValidPath<crate::common::ids::ColumnId>,
-    pagination: PaginationParams,
+    query: ColumnCardsListQuery,
 ) -> Result<Json<Page<CardSummary>>, AppError> {
     let user_id = auth.user_id.get();
     let column_id = column_id.get();
+    let (page, limit) = query.resolved_pagination().map_err(AppError::from)?;
+    let filters = query.resolved_filters().map_err(AppError::from)?;
     check_column_owned(&state.pool, user_id, column_id).await?;
-    let total = count_cards_in_column(&state.pool, column_id).await?;
+    check_labels_visible_to_user(&state.pool, user_id, &filters.labels).await?;
+    let due = due_date_boundaries_now();
+    let total = count_cards_in_column(&state.pool, column_id, &filters, due).await?;
     if total == 0 {
-        return Ok(Json(Page::empty(pagination.page, pagination.limit)));
+        return Ok(Json(Page::empty(page, limit)));
     }
-    let offset = pagination
-        .page
-        .saturating_sub(1)
-        .saturating_mul(pagination.limit);
-    let rows = fetch_card_page(&state.pool, column_id, pagination.limit, offset).await?;
+    let offset = page.saturating_sub(1).saturating_mul(limit);
+    let rows = fetch_card_page(&state.pool, column_id, limit, offset, &filters, due).await?;
     let card_ids: Vec<i32> = rows.iter().map(|row| row.0).collect();
     let labels = fetch_page_labels(&state.pool, &card_ids).await?;
     let progress = fetch_page_progress(&state.pool, &card_ids).await?;
     Ok(Json(Page::new(
         to_summaries(rows, labels, progress)?,
-        pagination.page,
-        pagination.limit,
+        page,
+        limit,
         total,
     )))
+}
+
+/// `GET /api/v1/boards/{boardId}/cards?page&limit&sort&order&search&labels&due_date&checklist → 200 Page<BoardCardListItem>`
+/// (board-scoped list view; never selects TEXT — no `description` key, only
+/// `has_description`; `checklist_progress` only when the card owns checklists).
+/// `position` is the per-column computed position in stable column sort-key
+/// order (0-based). `due_date` NULLs sort last in both directions (locked).
+/// Filters are server-authoritative; `Page.total` is filtered.
+/// Foreign/missing board → 404 (no oracle, never 403).
+#[utoipa::path(
+    get,
+    path = "/api/v1/boards/{boardId}/cards",
+    params(
+        ("boardId" = i32, Path, description = "Board id"),
+        BoardCardsListQuery
+    ),
+    responses(
+        (status = 200, description = "Board cards page", body = Page<BoardCardListItem>),
+        (status = 400, description = "Invalid board id, pagination, or query"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Board not found")
+    )
+)]
+#[tracing::instrument(skip(state, auth, query))]
+pub async fn list_board_cards(
+    State(state): State<AppState>,
+    auth: AuthSession,
+    ValidPath(board_id): ValidPath<crate::common::ids::BoardId>,
+    query: BoardCardsListQuery,
+) -> Result<Json<Page<BoardCardListItem>>, AppError> {
+    let user_id = auth.user_id.get();
+    let board_id = board_id.get();
+    let (page, limit) = query.resolved_pagination().map_err(AppError::from)?;
+    let filters = query.resolved_filters().map_err(AppError::from)?;
+    check_board_owned(&state.pool, user_id, board_id).await?;
+    check_labels_visible_to_user(&state.pool, user_id, &filters.labels).await?;
+    let due = due_date_boundaries_now();
+
+    let total = count_board_cards(&state.pool, board_id, &filters, due).await?;
+    if total == 0 {
+        return Ok(Json(Page::empty(page, limit)));
+    }
+
+    let offset = page.saturating_sub(1).saturating_mul(limit);
+    let mut items = fetch_board_card_page(
+        &state.pool,
+        board_id,
+        query.resolved_sort(),
+        query.resolved_order(),
+        limit,
+        offset,
+        &filters,
+        due,
+    )
+    .await?;
+    hydrate_board_card_items(&state.pool, &mut items).await?;
+
+    Ok(Json(Page::new(items, page, limit, total)))
 }
 
 #[cfg(test)]

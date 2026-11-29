@@ -3,26 +3,26 @@ import { render } from '@testing-library/react';
 import { ColumnCardList } from './column-card-list';
 import type { Card } from '../cards/use-cards';
 
-// Capture the SortableContext items prop — it must always be the FULL ordered id
-// list, never the virtualized/visible slice (dnd-kit indexes into it; a slice
-// would desync drag transforms and the keyboard sensor).
-const sortable = vi.hoisted(() => ({ items: null as string[] | null }));
+// Modern useDragDropMonitor replaces legacy useDndMonitor; dragEnd carries
+// `canceled`, so there is no onDragCancel handler to register.
+const monitorHandlers = vi.hoisted(() => ({
+  current: null as null | Record<string, (event: unknown) => void>,
+}));
 
-vi.mock('@dnd-kit/sortable', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@dnd-kit/sortable')>();
+vi.mock('@dnd-kit/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dnd-kit/react')>();
   return {
     ...actual,
-    SortableContext: ({ items, children }: { items: string[]; children?: React.ReactNode }) => {
-      sortable.items = items;
-      return <div data-testid="sortable-context">{children}</div>;
+    useDragDropMonitor: (handlers: Record<string, (event: unknown) => void>) => {
+      monitorHandlers.current = handlers;
     },
   };
 });
 
-vi.mock('@dnd-kit/core', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@dnd-kit/core')>();
-  return { ...actual, useDndMonitor: () => {} };
-});
+vi.mock('./use-columns', () => ({
+  useLoadMoreColumnCards: () => ({ loadMore: vi.fn(), isFetching: false }),
+  COLUMN_CARD_PAGE_SIZE: 50,
+}));
 
 // Keep the DOM light — the Card component's internals are covered by card.test.tsx.
 vi.mock('../cards/card', () => ({
@@ -77,11 +77,12 @@ describe('ColumnCardList (virtualized)', () => {
     expect(container.querySelector('[data-card-count="500"]')).not.toBeNull();
   });
 
-  it('passes the FULL ordered id list to SortableContext (never the virtual slice)', () => {
+  it('uses useDragDropMonitor with onDragStart/onDragEnd only (no onDragCancel)', () => {
     render(<ColumnCardList cards={makeCards(500)} />);
-    expect(sortable.items).toHaveLength(500);
-    expect(sortable.items![0]).toBe('card-1');
-    expect(sortable.items![499]).toBe('card-500');
+    expect(monitorHandlers.current).not.toBeNull();
+    expect(monitorHandlers.current).toHaveProperty('onDragStart');
+    expect(monitorHandlers.current).toHaveProperty('onDragEnd');
+    expect(monitorHandlers.current).not.toHaveProperty('onDragCancel');
   });
 
   it('keeps the full-list index in the row data-index attributes', () => {

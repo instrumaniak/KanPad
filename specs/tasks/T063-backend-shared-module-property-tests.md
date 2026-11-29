@@ -13,7 +13,7 @@ sort-key laws in T058.
 
 ## Phase:
 
-1
+3
 
 ## Critical:
 

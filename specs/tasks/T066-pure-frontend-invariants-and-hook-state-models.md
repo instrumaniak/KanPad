@@ -13,7 +13,7 @@ stateful model for each hook's async cache behavior. Closes `PURE-INVARIANTS`
 
 ## Phase:
 
-1
+3
 
 ## Critical:
 

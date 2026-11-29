@@ -14,7 +14,7 @@ CSS-visible behavior, not randomized user sequences.
 
 ## Phase:
 
-1
+3
 
 ## Critical:
 

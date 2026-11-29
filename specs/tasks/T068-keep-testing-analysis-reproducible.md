@@ -13,7 +13,7 @@ stale output must fail CI rather than being committed silently. Covers the
 
 ## Phase:
 
-1
+3
 
 ## Critical:
 

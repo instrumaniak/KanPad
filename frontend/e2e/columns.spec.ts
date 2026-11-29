@@ -48,35 +48,35 @@ test.describe('Column CRUD', () => {
     }
   });
 
-  test('shows column count badge', async ({ page }) => {
-    await page.goto('/login');
-    await page.getByLabel('Email').fill(TEST_EMAIL);
-    await page.getByLabel('Password', { exact: true }).fill(TEST_PASSWORD);
-    await page.getByRole('button', { name: 'Sign In' }).click();
-    await page.waitForURL('/');
+  test('shows the authoritative column card count', async ({ page }) => {
+    // API-based setup (AGENTS.md): UI is only used for the behavior under test.
+    const loginRes = await page.request.post(`${E2E_API}/api/v1/auth/login`, {
+      data: { email: TEST_EMAIL, password: TEST_PASSWORD },
+    });
+    expect(loginRes.ok()).toBeTruthy();
+    const headers = { Cookie: loginRes.headers()['set-cookie'] || '' };
 
-    await page.goto('/');
+    const boardRes = await page.request.post(`${E2E_API}/api/v1/boards`, {
+      data: { name: `Count Board ${Date.now()}` },
+      headers,
+    });
+    const boardId = (await boardRes.json()).data.id;
+    const columnRes = await page.request.post(`${E2E_API}/api/v1/boards/${boardId}/columns`, {
+      data: { name: 'Pending' },
+      headers,
+    });
+    const columnId = (await columnRes.json()).data.id;
+    await page.request.post(`${E2E_API}/api/v1/cards`, {
+      data: { title: 'Counted card', column_id: columnId, position: 0 },
+      headers,
+    });
 
-    const emptyStateButton = page.getByRole('button', { name: 'Create your first board' });
-    const createButton = page.getByRole('button', { name: 'Create Board' });
-
-    if (await emptyStateButton.isVisible().catch(() => false)) {
-      await emptyStateButton.click();
-    } else {
-      await createButton.click();
-    }
-
-    const nameInput = page.getByLabel('Board name');
-    await expect(nameInput).toBeVisible();
-    await nameInput.fill(`Test Board ${Date.now()}`);
-    await page.getByRole('button', { name: 'Create' }).click();
-
-    await page.waitForTimeout(1000);
-
-    const countBadge = page.locator('.bg-muted');
-    if (await countBadge.first().isVisible().catch(() => false)) {
-      await expect(countBadge.first()).toBeVisible();
-    }
+    await page.goto(`/board/${boardId}`);
+    await page.waitForLoadState('networkidle');
+    const pending = page.locator('[data-column-id]').filter({
+      has: page.getByRole('button', { name: 'Pending', exact: true }),
+    });
+    await expect(pending.getByTestId('column-card-count').locator('[aria-hidden="true"]')).toHaveText('1');
   });
 
   test('shows Add a card button in column', async ({ page }) => {

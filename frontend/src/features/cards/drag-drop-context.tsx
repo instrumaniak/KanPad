@@ -6,7 +6,8 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from '@dnd-kit/react';
-import { isSortable } from '@dnd-kit/react/sortable';
+import { isSortable, isSortableOperation } from '@dnd-kit/react/sortable';
+import { arrayMove } from '@dnd-kit/helpers';
 import {
   KeyboardSensor,
   PointerActivationConstraints,
@@ -14,16 +15,24 @@ import {
   type DropAnimation,
 } from '@dnd-kit/dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GripVertical } from 'lucide-react';
 import { usePrefersReducedMotion } from '@/hooks/use-prefers-reduced-motion';
 import { useAnchorMoveCard, type Card } from './use-cards';
 import type { DragData } from './use-cards';
 import { useToast } from '@/components/ui/use-toast';
-import { useQueryClient } from '@tanstack/react-query';
+import { currentSessionEpoch } from '@/lib/query-client-reset';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { Column } from '../columns/columns.api';
 import { CardPreview } from './card-preview';
 import { moveCardToColumn } from './drag-over-cache';
 import { DragDisabledContext } from './drag-disabled-context';
-import { columnQueryKey, hasBoardColumnFilters, type BoardColumnFilters } from '../columns/use-columns';
+import {
+  columnQueryKey,
+  hasBoardColumnFilters,
+  useReorderColumn,
+  type BoardColumnFilters,
+} from '../columns/use-columns';
+import { columnAuthoritativeCount, formatColumnCount } from '../columns/column-count';
 import { resolveCardDrop } from './drop-resolver';
 
 function scheduleFrame(cb: () => void): number {
@@ -81,6 +90,37 @@ function getColumnIdFromDndId(id: string | number): number | undefined {
   return undefined;
 }
 
+/** Stable id sequence used for drag-start capture and no-op detection. */
+function columnIdSequence(columns: Column[] | undefined): string {
+  return columns?.map((col) => col.id).join(',') ?? '';
+}
+
+/**
+ * Column sortables carry `type: 'column'`; the data-shape fallback keeps
+ * synthetic events (which may omit `type`) on the same branch.
+ */
+function isColumnSource(source: { type?: unknown; data?: unknown } | null | undefined): boolean {
+  if (!source) return false;
+  if ((source as { type?: unknown }).type === 'column') return true;
+  const data = source.data as { columnId?: number; card?: unknown } | undefined;
+  return !!data && data.columnId !== undefined && data.card === undefined;
+}
+
+/** Put the cache back in its drag-start id order (cancel / no-target drop). */
+function restoreColumnSequence(queryClient: QueryClient, key: readonly unknown[], sequence: string): void {
+  if (!sequence) return;
+  const current = queryClient.getQueryData<Column[]>(key as unknown[]);
+  if (!current) return;
+  const byId = new Map(current.map((col) => [col.id, col]));
+  const restored = sequence
+    .split(',')
+    .map((raw) => byId.get(Number(raw)))
+    .filter((col): col is Column => !!col);
+  if (restored.length === current.length) {
+    queryClient.setQueryData(key as unknown[], restored);
+  }
+}
+
 type OverData = { columnId?: number; card?: Card; index?: number };
 
 /**
@@ -94,18 +134,27 @@ interface PendingDragOver {
   targetData: OverData;
 }
 
+interface ColumnDragState {
+  id: number;
+  name: string;
+  count: number;
+  fromIndex: number;
+}
+
 /**
  * Keyboard sorting without OptimisticSortingPlugin: arrow keys move the card
- * in the canonical React Query cache (one row/column per press), which updates
- * `useSortable`'s index/group props and therefore the drop anchor at dragEnd.
+ * (or column) in the canonical React Query cache (one step per press), which
+ * updates `useSortable`'s index props and therefore the drop anchor at dragEnd.
  */
 function KeyboardSortController({
   activeKeyRef,
   filterActiveRef,
+  activeColumnRef,
   onMove,
 }: {
   activeKeyRef: React.MutableRefObject<readonly unknown[]>;
   filterActiveRef: React.MutableRefObject<boolean>;
+  activeColumnRef: React.MutableRefObject<ColumnDragState | null>;
   onMove: (message: string) => void;
 }) {
   const manager = useDragDropManager();
@@ -133,6 +182,26 @@ function KeyboardSortController({
       const key = activeKeyRef.current as unknown as unknown[];
       const columns = queryClient.getQueryData<Column[]>(key);
       if (!columns) return;
+
+      if (isColumnSource(source)) {
+        const active = activeColumnRef.current;
+        if (!active) return;
+        // Up/Down are ignored for columns; sensor owns start/end/cancel.
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') return;
+        const from = columns.findIndex((col) => col.id === active.id);
+        if (from === -1) return;
+        const to = Math.min(
+          columns.length - 1,
+          Math.max(0, from + (event.key === 'ArrowRight' ? 1 : -1)),
+        );
+        if (to === from) return;
+        onMove(`Column ${active.name} moved to position ${to + 1} of ${columns.length}`);
+        queryClient.setQueryData<Column[]>(key, arrayMove(columns, from, to));
+        return;
+      }
+
+      // Card path: never touch card-only fields for a column drag.
+      if (!data || !data.card || data.cardId === undefined) return;
       if (sourceIdRef.current !== source.id) {
         sourceIdRef.current = source.id;
         indexRef.current = isSortable(source) ? source.sortable.index : (data.index ?? 0);
@@ -179,7 +248,7 @@ function KeyboardSortController({
       indexRef.current = null;
       sourceIdRef.current = null;
     };
-  }, [manager, queryClient, activeKeyRef, filterActiveRef, onMove]);
+  }, [manager, queryClient, activeKeyRef, filterActiveRef, activeColumnRef, onMove]);
 
   return null;
 }
@@ -203,7 +272,23 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
   const filterActive = hasBoardColumnFilters(filters);
   const filterActiveRef = useRef(filterActive);
   const initialColumnsRef = useRef('');
-  const onKeyboardMove = useCallback((message: string) => setKeyboardStatus(message), []);
+  // Column drag state is captured synchronously at drag start (T055). These
+  // refs are never refreshed from current props/filters mid-drag.
+  const activeColumnRef = useRef<ColumnDragState | null>(null);
+  const columnOrderRef = useRef('');
+  const columnSubmittingRef = useRef(false);
+  const columnLiveDragOverRef = useRef(false);
+  const columnEpochRef = useRef(0);
+  const columnHandleRef = useRef<HTMLElement | null>(null);
+  const [activeColumn, setActiveColumn] = useState<ColumnDragState | null>(null);
+  // The captured key is passed per-mutation from the drag-start ref; the hook
+  // only needs boardId for targeted invalidation.
+  const reorderColumn = useReorderColumn({ boardId });
+  // Toggle a trailing zero-width space against the CURRENT text so repeating
+  // an identical column move always produces a new live-region value.
+  const onKeyboardMove = useCallback((message: string) => {
+    setKeyboardStatus((prev) => `${message}${prev.endsWith('\u200b') ? '' : '\u200b'}`);
+  }, []);
   const prefersReducedMotion = usePrefersReducedMotion();
 
   // NB: activeKeyRef is refreshed ONLY in handleDragStart (T053 locked rule —
@@ -258,6 +343,7 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
   const invalidateBoard = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['columns', boardId] });
     queryClient.invalidateQueries({ queryKey: ['board-cards', boardId] });
+    queryClient.invalidateQueries({ queryKey: ['board', boardId] });
   }, [queryClient, boardId]);
 
   const announceBlocked = useCallback((reason?: string) => {
@@ -277,6 +363,14 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
   }, [toast, filterActive]);
 
   const pendingDragOverRef = useRef<PendingDragOver | null>(null);
+  // The sortable's rect moves as the cache reorders, so dragEnd can report the
+  // SOURCE as target. Keep the last real (non-source) column target, like the
+  // card path's `lastTargetRef`.
+  const lastColumnTargetRef = useRef<{ id: string | number; data: OverData } | null>(null);
+  const pendingColumnOverRef = useRef<{
+    targetId: string | number | null | undefined;
+    targetData: OverData;
+  } | null>(null);
   const rafIdRef = useRef<number | null>(null);
   // OptimisticSortingPlugin sets the drop target back to the SOURCE after a
   // live reorder, so the dragEnd target alone cannot describe the drop. Keep
@@ -290,6 +384,7 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
 
   const cancelPendingDragOver = useCallback(() => {
     pendingDragOverRef.current = null;
+    pendingColumnOverRef.current = null;
     if (rafIdRef.current !== null) {
       cancelFrame(rafIdRef.current);
       rafIdRef.current = null;
@@ -301,6 +396,20 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
     cancelPendingDragOver();
     if (clearTimerRef.current !== null) globalThis.clearTimeout(clearTimerRef.current);
   }, [cancelPendingDragOver]);
+
+  // Native capture guard (mirrors card-draggable): dnd-kit detaches the grip
+  // during keyboard activation, so React's synthetic onBlur is unreliable.
+  useEffect(() => {
+    if (!activeColumn) return;
+    const refocus = (event: FocusEvent) => {
+      if (event.relatedTarget !== null) return;
+      const handle = columnHandleRef.current;
+      if (!handle || !handle.contains(event.target as Node)) return;
+      handle.focus({ preventScroll: true });
+    };
+    document.addEventListener('focusout', refocus, true);
+    return () => document.removeEventListener('focusout', refocus, true);
+  }, [activeColumn]);
 
   const handleDragStart = useCallback((event: DragStartEvent) => {
     setColumnDropHighlight(undefined);
@@ -315,7 +424,46 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
     filterActiveRef.current = filterActive;
     initialColumnsRef.current = columnsSignature(getColumns());
     setKeyboardStatus('');
-    const activeData = event.operation.source?.data as (DragData & { index?: number }) | undefined;
+    setActiveCard(null);
+    setDragSource(null);
+
+    // Column branch first: card-only guards below would otherwise swallow it.
+    const source = event.operation.source;
+    if (isColumnSource(source)) {
+      const columns = getColumns();
+      columnOrderRef.current = columnIdSequence(columns);
+      // Do NOT reset `columnSubmittingRef` here: a second drag starting while
+      // the first PATCH is in flight must still be rejected.
+      columnLiveDragOverRef.current = false;
+      columnEpochRef.current = currentSessionEpoch();
+      lastColumnTargetRef.current = null;
+      activeColumnRef.current = null;
+      setActiveColumn(null);
+      const columnId = (source!.data as { columnId?: number }).columnId;
+      const column = columns?.find((col) => col.id === columnId);
+      if (column) {
+        const state: ColumnDragState = {
+          id: column.id,
+          name: column.name,
+          count: columnAuthoritativeCount(column, filterActive),
+          fromIndex: columns!.indexOf(column),
+        };
+        activeColumnRef.current = state;
+        setActiveColumn(state);
+        setKeyboardStatus(
+          `Picked up column ${column.name}. Use left and right arrow keys to move it, Space to drop, Escape to cancel.`,
+        );
+      }
+      // Only keyboard activation detaches the grip; for pointer drags the
+      // browser may report <body> as activeElement, which must never be
+      // re-focused by the guard below.
+      columnHandleRef.current = event.operation.activatorEvent instanceof KeyboardEvent
+        ? (document.activeElement as HTMLElement | null)
+        : null;
+      return;
+    }
+
+    const activeData = source?.data as (DragData & { index?: number }) | undefined;
     if (activeData?.card) {
       setActiveCard(activeData.card);
       setDragSource({
@@ -380,17 +528,75 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
     queryClient.setQueryData<Column[]>(activeKeyRef.current as unknown[], next);
   }, [getColumns, queryClient, filterActive]);
 
+  /**
+   * Column live shifting is cache-driven, exactly like cards: the rAF-batched
+   * setQueryData is the single source of truth, so no plugin can relocate a
+   * React-owned wrapper and leave ghost columns behind after refetch.
+   */
+  const applyColumnDragOver = useCallback((pending: {
+    targetId: string | number | null | undefined;
+    targetData: OverData;
+  }) => {
+    const columns = getColumns();
+    const active = activeColumnRef.current;
+    if (!columns || !active) return;
+
+    let to = columns.findIndex((col) => col.id === pending.targetData.columnId);
+    if (to === -1 && pending.targetId !== undefined && pending.targetId !== null) {
+      const raw = String(pending.targetId);
+      const parsed = raw.startsWith('column-order-')
+        ? Number(raw.slice('column-order-'.length))
+        : getColumnIdFromDndId(pending.targetId);
+      to = columns.findIndex((col) => col.id === parsed);
+    }
+    if (to === -1) return;
+
+    const from = columns.findIndex((col) => col.id === active.id);
+    if (from === -1 || from === to) return;
+    const next = arrayMove(columns, from, to);
+    columnLiveDragOverRef.current = true;
+    queryClient.setQueryData<Column[]>(activeKeyRef.current as unknown[], next);
+  }, [getColumns, queryClient]);
+
   const flushPendingDragOver = useCallback(() => {
     rafIdRef.current = null;
+    const columnPending = pendingColumnOverRef.current;
+    if (columnPending) {
+      pendingColumnOverRef.current = null;
+      applyColumnDragOver(columnPending);
+      return;
+    }
     const pending = pendingDragOverRef.current;
     pendingDragOverRef.current = null;
     if (pending) applyDragOver(pending);
-  }, [applyDragOver]);
+  }, [applyDragOver, applyColumnDragOver]);
 
   const handleDragOver = useCallback((event: DragOverEvent) => {
     const { source, target } = event.operation;
     if (!source || !target) {
       pendingDragOverRef.current = null;
+      pendingColumnOverRef.current = null;
+      return;
+    }
+    if (isColumnSource(source)) {
+      // Snapshot synchronously: target is a live entity whose data may change
+      // before the rAF callback runs.
+      pendingDragOverRef.current = null;
+      const columnTargetData = { ...((target.data ?? {}) as OverData) };
+      if (String(target.id) !== String(source.id)) {
+        lastColumnTargetRef.current = { id: target.id, data: columnTargetData };
+      }
+      pendingColumnOverRef.current = {
+        targetId: target.id,
+        targetData: columnTargetData,
+      };
+      setColumnDropHighlight(undefined);
+      // Never let a plugin relocate React-owned DOM; the cache write below
+      // owns column shifting.
+      event.preventDefault();
+      if (rafIdRef.current === null) {
+        rafIdRef.current = scheduleFrame(flushPendingDragOver);
+      }
       return;
     }
     // Snapshot BEFORE deferring: source/target are live entity references.
@@ -420,15 +626,154 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
 
   const handleDragEnd = useCallback(async (event: DragEndEvent) => {
     setColumnDropHighlight(undefined);
-    cancelPendingDragOver();
     const { operation, canceled } = event;
     const source = operation.source;
+    // For columns the pending rAF must be FLUSHED (not discarded) at drop: it
+    // is the last authoritative cache write describing the user's intent.
+    if (!isColumnSource(source)) cancelPendingDragOver();
     const target = operation.target;
     const activeData = source?.data as (DragData & { index?: number }) | undefined;
     // Snapshot the live target before any await.
     let targetId = target?.id;
     let targetData = { ...((target?.data ?? {}) as OverData) };
     const animationDuration = prefersReducedMotion ? 1 : 300;
+
+    if (isColumnSource(source)) {
+      setActiveCard(null);
+      setDragSource(null);
+      const active = activeColumnRef.current;
+      const key = activeKeyRef.current;
+      // Snapshot per-gesture values: a second drag can overwrite the refs
+      // while this drag's PATCH is still in flight.
+      const dragStartSequence = columnOrderRef.current;
+      const dragEpoch = columnEpochRef.current;
+      const cancelColumn = () => {
+        // Drop any rAF write still pending for this gesture — otherwise it
+        // would replay the cancelled reorder after the rollback below.
+        cancelPendingDragOver();
+        restoreColumnSequence(queryClient, key, dragStartSequence);
+        setActiveColumn(null);
+        activeColumnRef.current = null;
+        lastColumnTargetRef.current = null;
+        setKeyboardStatus(active ? `Column ${active.name} returned to its original position.` : '');
+        invalidateBoard();
+      };
+
+      // Cancel / overlapping in-flight reorder: never issue a PATCH, and put
+      // the cache back in drag-start order.
+      if (canceled || columnSubmittingRef.current) {
+        cancelColumn();
+        return;
+      }
+
+      // A null target means the pointer left the sortable list entirely.
+      if (!target) {
+        cancelColumn();
+        return;
+      }
+      const lastColumnTarget = lastColumnTargetRef.current;
+      const droppedOnSource = String(target.id) === String(source?.id)
+        || !!(active && targetData.columnId === active.id);
+      if (droppedOnSource && lastColumnTarget) {
+        targetId = lastColumnTarget.id;
+        targetData = lastColumnTarget.data;
+      }
+
+      flushPendingDragOver();
+      const columns = getColumns();
+      if (!columns || !active) {
+        cancelColumn();
+        return;
+      }
+      // Keyboard arrows write the desired order straight into the cache and
+      // never emit a dragOver, so there is no target entity to resolve at drop.
+      // The active column's cached index IS the user's intended final slot.
+      const keyboardDrag = operation.activatorEvent instanceof KeyboardEvent;
+
+      // A drag-out-and-back leaves the cache equal to the drag-start order.
+      // Only treat that as a no-op when the gesture actually wrote to the
+      // cache (a synthetic drop without dragOver still needs its PATCH).
+      if ((columnLiveDragOverRef.current || keyboardDrag)
+        && columnIdSequence(columns) === dragStartSequence) {
+        setActiveColumn(null);
+        activeColumnRef.current = null;
+        lastColumnTargetRef.current = null;
+        setKeyboardStatus(`Column ${active.name} unchanged.`);
+        invalidateBoard();
+        return;
+      }
+
+      const resolveTargetColumnId = (): number | undefined => {
+        if (targetData.columnId !== undefined) return targetData.columnId;
+        const raw = String(targetId);
+        if (raw.startsWith('column-order-')) return Number(raw.slice('column-order-'.length));
+        const containerId = getColumnIdFromDndId(targetId!);
+        if (containerId !== undefined) return containerId;
+        const cardId = getCardIdFromDndId(targetId!) ?? targetData.card?.id;
+        if (cardId !== undefined) {
+          for (const col of columns) {
+            if (col.cards.some((card) => card.id === cardId)) return col.id;
+          }
+        }
+        if (isSortableOperation(operation) && isSortable(target) && target.sortable.index != null) {
+          return columns[target.sortable.index]?.id;
+        }
+        return undefined;
+      };
+
+      const targetColumnId = keyboardDrag ? active.id : resolveTargetColumnId();
+      // A pointer drop must resolve to a real column: AddColumnButton, blank
+      // space, or a source-target with no prior real target all cancel.
+      if (!keyboardDrag && (targetColumnId === undefined
+        || (droppedOnSource && !lastColumnTarget))) {
+        cancelColumn();
+        return;
+      }
+      // With live writes (or keyboard arrows) the cache already holds the
+      // final order, and the active column's index in it is the authoritative
+      // `position`. Only a drop with NO live write needs the drag-start lookup.
+      const startOrder = dragStartSequence.split(',').map(Number);
+      const to = keyboardDrag || columnLiveDragOverRef.current
+        ? columns.findIndex((col) => col.id === active.id)
+        : targetColumnId === undefined
+          ? -1
+          : startOrder.indexOf(targetColumnId);
+      if (to === -1) {
+        // Unknown target (e.g. AddColumnButton): treat as a cancel.
+        cancelColumn();
+        return;
+      }
+
+      columnSubmittingRef.current = true;
+      try {
+        await reorderColumn.mutateAsync({
+          id: active.id,
+          position: to,
+          activeKey: key,
+          optimistic: (old) => {
+            if (!old) return old;
+            const from = old.findIndex((col) => col.id === active.id);
+            if (from === -1 || from === to) return old;
+            return arrayMove(old, from, to);
+          },
+        });
+        setKeyboardStatus(`Column ${active.name} moved to position ${to + 1} of ${columns.length}.`);
+      } catch {
+        // The mutation hook rolls back to its onMutate snapshot, which was
+        // taken AFTER the live dragOver writes. Restore the true drag-start
+        // order here so a failed PATCH never leaves the unpersisted order —
+        // but never write a previous session's ids into a new session's cache.
+        if (dragEpoch === currentSessionEpoch()) {
+          restoreColumnSequence(queryClient, key, dragStartSequence);
+        }
+      } finally {
+        columnSubmittingRef.current = false;
+        lastColumnTargetRef.current = null;
+        setActiveColumn(null);
+        activeColumnRef.current = null;
+      }
+      return;
+    }
 
     if (canceled) {
       // Replaces legacy onDragCancel: roll back any live dragOver cache writes.
@@ -603,7 +948,7 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
       toast({ title: isSameColumn ? 'Failed to reorder card' : 'Failed to move card', type: 'error' });
       invalidateBoard();
     }
-  }, [dragSource, anchorMove, toast, getColumns, prefersReducedMotion, cancelPendingDragOver, invalidateBoard, announceBlocked, filterActive]);
+  }, [dragSource, anchorMove, toast, getColumns, prefersReducedMotion, cancelPendingDragOver, flushPendingDragOver, invalidateBoard, announceBlocked, filterActive, queryClient, reorderColumn]);
 
   return (
     <DragDisabledContext.Provider value={disabled}>
@@ -617,6 +962,7 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
         <KeyboardSortController
           activeKeyRef={activeKeyRef}
           filterActiveRef={filterActiveRef}
+          activeColumnRef={activeColumnRef}
           onMove={onKeyboardMove}
         />
         <div
@@ -638,7 +984,21 @@ export function DragDropContext({ boardId, children, disabled = false, filters }
           {blockedStatus}
         </div>
         <DragOverlay dropAnimation={dropAnimation}>
-          {activeCard ? (
+          {activeColumn ? (
+            <div
+              data-testid="column-drag-preview"
+              className="flex items-center gap-2 rounded border bg-card px-3 py-2 text-sm font-semibold shadow-xl opacity-90 scale-105 cursor-grabbing max-w-[280px]"
+            >
+              <GripVertical className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate">{activeColumn.name}</span>
+              {activeColumn.count > 0 ? (
+                <span className="shrink-0 tabular-nums">
+                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true">{formatColumnCount(activeColumn.count)}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : activeCard ? (
             <div className="rounded border bg-card p-3 text-sm shadow-xl opacity-90 scale-105 cursor-grabbing w-full max-w-[280px]">
               <CardPreview card={activeCard} />
             </div>

@@ -347,8 +347,12 @@ tasks:
     critical: false
   T055:
     name: "column header: show count & drag to move"
-    status: pending
-    depends: ~
+    status: done
+    depends:
+      - T049
+      - T050
+      - T053
+      - T054
     phase: 1
     critical: false
   T056:

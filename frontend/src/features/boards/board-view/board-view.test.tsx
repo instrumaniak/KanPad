@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { BoardView } from './board-view';
+import { BoardView, BoardColumns } from './board-view';
 
 const mockNavigate = vi.fn();
 
@@ -34,12 +34,14 @@ vi.mock('@/components/ui/use-toast', () => ({
 vi.mock('../../columns/column', () => ({
   Column: ({
     column,
+    index,
   }: {
     column: { id: number; name: string; cards?: { id: number; title: string }[] };
+    index?: number;
     nextColumnId?: number;
     moveTargets?: Array<{ id: number; name: string }>;
   }) => (
-    <div data-testid={`column-${column.id}`}>
+    <div data-testid={`column-${column.id}`} data-index={index}>
       {column.name}
       {(column.cards ?? []).map((c) => (
         <span key={c.id}>{c.title}</span>
@@ -986,6 +988,29 @@ describe('BoardView error states — last-good cached data', () => {
     });
     render(<BoardView />);
     expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('passes the sortable index to every column in both viewports', () => {
+    const columns = [
+      { id: 1, name: 'Alpha', position: 0, cards: [] },
+      { id: 2, name: 'Beta', position: 1, cards: [] },
+    ] as any;
+    const shared = {
+      columns,
+      boardId: 1,
+      nextColumnIdById: new Map<number, number>(),
+      moveTargets: [],
+      filterActive: false,
+      onAddColumn: vi.fn(),
+    };
+    const { unmount } = render(<BoardColumns {...shared} isMobile={false} />);
+    expect(screen.getByTestId('column-1')).toHaveAttribute('data-index', '0');
+    expect(screen.getByTestId('column-2')).toHaveAttribute('data-index', '1');
+    unmount();
+
+    render(<BoardColumns {...shared} isMobile />);
+    expect(screen.getByTestId('column-1')).toHaveAttribute('data-index', '0');
+    expect(screen.getByTestId('column-2')).toHaveAttribute('data-index', '1');
   });
 
   it('shows the generic error state for board 404 + columns 500 (columns failure wins)', () => {

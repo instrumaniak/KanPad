@@ -1,9 +1,9 @@
 import { useSortable } from '@dnd-kit/react/sortable';
-import type { Plugins } from '@dnd-kit/abstract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Card as CardType, type DragData } from './use-cards';
 import { usePrefersReducedMotion } from '@/hooks/use-prefers-reduced-motion';
 import { useDragDisabled } from './drag-disabled-context';
+import { NO_SORTING_PLUGINS } from './sortable-plugins';
 
 export interface CardDraggableRenderProps {
   isDragging: boolean;
@@ -13,12 +13,6 @@ export interface CardDraggableRenderProps {
   /** Attach to the keyboard/pointer activator (same element as `ref` here). */
   handleRef: (element: Element | null) => void;
 }
-
-// The default OptimisticSortingPlugin physically moves React-owned DOM nodes
-// with insertAdjacentElement, which leaves orphaned/ghost nodes behind when
-// React Query refetches. All sorting state lives in our cache instead.
-// Stable module-level reference so its identity never changes during a drag.
-const NO_SORTING_PLUGINS: Plugins = [];
 
 interface CardDraggableProps {
   card: CardType;

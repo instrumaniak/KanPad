@@ -84,9 +84,9 @@ test.describe('Move All Cards', () => {
     });
     await expect(cardInCol2).not.toBeVisible();
 
-    // Open column 1's header menu (MoreHorizontal button)
-    // The MoreHorizontal button is the second <button> in the column (after column name)
-    const menuButton = column1.locator('button').nth(1);
+    // Open column 1's header menu via a stable accessible selector. The grip
+    // button precedes the name now, so positional nth(1) would hit the name.
+    const menuButton = column1.getByRole('button', { name: 'Column actions' });
     await menuButton.click();
     await page.waitForTimeout(300);
 

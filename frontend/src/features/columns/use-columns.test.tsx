@@ -10,6 +10,7 @@ import {
   useSortCards,
   useMoveAllCards,
   useLoadMoreColumnCards,
+  useReorderColumn,
   columnQueryKey,
 } from './use-columns';
 
@@ -24,6 +25,16 @@ vi.mock('./columns.api', () => ({
 
 vi.mock('../cards/cards.api', () => ({
   fetchCards: vi.fn(),
+}));
+
+const toastHelpers = vi.hoisted(() => ({ showError: vi.fn(), showSuccess: vi.fn() }));
+vi.mock('@/lib/toast-helpers', () => ({
+  useToastHelpers: () => ({ showError: toastHelpers.showError, showSuccess: toastHelpers.showSuccess }),
+}));
+
+const sessionEpoch = vi.hoisted(() => ({ value: 0 }));
+vi.mock('@/lib/query-client-reset', () => ({
+  currentSessionEpoch: () => sessionEpoch.value,
 }));
 
 import {
@@ -148,6 +159,134 @@ describe('columnQueryKey', () => {
       1,
       { search: 'foo', labels: [1, 2] },
     ]);
+  });
+});
+
+describe('useReorderColumn', () => {
+  const makeColumns = () => [
+    { id: 1, board_id: 1, name: 'Alpha', position: 0, total_cards: 0, matching_cards: 0, cards: [] },
+    { id: 2, board_id: 1, name: 'Beta', position: 1, total_cards: 0, matching_cards: 0, cards: [] },
+    { id: 3, board_id: 1, name: 'Gamma', position: 2, total_cards: 0, matching_cards: 0, cards: [] },
+  ];
+  const reorder = (old: any[] | undefined) => (old ? [old[2], old[0], old[1]] : old);
+
+  let queryClient: QueryClient;
+  let wrapper: ({ children }: { children: React.ReactNode }) => React.JSX.Element;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionEpoch.value = 0;
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    wrapper = ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+  });
+
+  it('sends exactly {position} and never spreads the column object', async () => {
+    (updateColumn as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: {} });
+    const { result } = renderHook(
+      () => useReorderColumn({ boardId: 1, activeKey: ['columns', 1] }),
+      { wrapper },
+    );
+    await result.current.mutateAsync({
+      id: 2, position: 0, activeKey: ['columns', 1], optimistic: reorder,
+    });
+    expect(updateColumn).toHaveBeenCalledWith(2, { position: 0 });
+  });
+
+  it('optimistically reorders the cached Column[] at the captured key only', async () => {
+    const key = ['columns', 1, { search: 'foo' }];
+    const columns = makeColumns();
+    queryClient.setQueryData(key, columns);
+    queryClient.setQueryData(['columns', 1], columns);
+    (updateColumn as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: {} });
+
+    const { result } = renderHook(() => useReorderColumn({ boardId: 1, activeKey: key }), { wrapper });
+    await result.current.mutateAsync({ id: 3, position: 0, activeKey: key, optimistic: reorder });
+
+    expect(queryClient.getQueryData<any[]>(key)!.map((c) => c.id)).toEqual([3, 1, 2]);
+    expect(queryClient.getQueryData<any[]>(['columns', 1])!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('invalidates only ["columns", boardId] and ["board", boardId]', async () => {
+    (updateColumn as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: {} });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { result } = renderHook(
+      () => useReorderColumn({ boardId: 1, activeKey: ['columns', 1] }),
+      { wrapper },
+    );
+    await result.current.mutateAsync({
+      id: 2, position: 0, activeKey: ['columns', 1], optimistic: reorder,
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['columns', 1] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['board', 1] });
+  });
+
+  it('restores the exact drag-start array and shows one error toast on failure', async () => {
+    const key = ['columns', 1];
+    const columns = makeColumns();
+    queryClient.setQueryData(key, columns);
+    (updateColumn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network down'));
+
+    const { result } = renderHook(() => useReorderColumn({ boardId: 1, activeKey: key }), { wrapper });
+    await expect(
+      result.current.mutateAsync({ id: 3, position: 0, activeKey: key, optimistic: reorder }),
+    ).rejects.toThrow('network down');
+
+    expect(queryClient.getQueryData<any[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+    expect(queryClient.getQueryData(key)).toEqual(columns);
+    expect(toastHelpers.showError).toHaveBeenCalledTimes(1);
+    expect(toastHelpers.showError).toHaveBeenCalledWith('Failed to reorder columns', 'network down');
+  });
+
+  it('skips the concrete rollback when the session epoch changed', async () => {
+    const key = ['columns', 1];
+    const columns = makeColumns();
+    queryClient.setQueryData(key, columns);
+    let rejectRequest!: (error: Error) => void;
+    (updateColumn as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectRequest = reject; }),
+    );
+
+    const { result } = renderHook(() => useReorderColumn({ boardId: 1, activeKey: key }), { wrapper });
+    const promise = result.current.mutateAsync({
+      id: 3, position: 0, activeKey: key, optimistic: reorder,
+    });
+    await waitFor(() => expect(updateColumn).toHaveBeenCalled());
+    sessionEpoch.value = 1;
+    rejectRequest(new Error('session changed'));
+    await expect(promise).rejects.toThrow('session changed');
+
+    // Optimistically reordered array is left alone — a new session must not
+    // inherit the previous user's cache snapshot.
+    expect(queryClient.getQueryData<any[]>(key)!.map((c) => c.id)).toEqual([3, 1, 2]);
+    expect(toastHelpers.showError).not.toHaveBeenCalled();
+  });
+
+  it('serializes synchronous double-submits via a ref guard', async () => {
+    let resolveRequest!: (value: unknown) => void;
+    (updateColumn as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRequest = resolve; }),
+    );
+    const { result } = renderHook(
+      () => useReorderColumn({ boardId: 1, activeKey: ['columns', 1] }),
+      { wrapper },
+    );
+
+    const first = result.current.mutateAsync({
+      id: 2, position: 0, activeKey: ['columns', 1], optimistic: reorder,
+    });
+    const second = result.current.mutateAsync({
+      id: 3, position: 1, activeKey: ['columns', 1], optimistic: reorder,
+    });
+    await expect(second).resolves.toBeUndefined();
+    expect(updateColumn).toHaveBeenCalledTimes(1);
+
+    resolveRequest({ data: {} });
+    await first;
   });
 });
 

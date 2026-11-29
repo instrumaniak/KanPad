@@ -4,7 +4,7 @@ import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/error-state';
 import { useBoard, useUpdateBoard, type BoardViewMode } from '../use-boards';
-import { useColumns, useCreateColumn, type Column as ColumnData } from '../../columns/use-columns';
+import { useColumns, useCreateColumn, type BoardColumnFilters, type Column as ColumnData } from '../../columns/use-columns';
 import { Column } from '../../columns/column';
 import { AddColumnButton } from '../../columns/add-column-button';
 import { useToastHelpers } from '@/lib/toast-helpers';
@@ -31,6 +31,49 @@ function errorStatus(err: unknown): number | undefined {
 // Module-level immutable empty array — an inline `columns ?? []` would mint a
 // fresh reference per render and defeat identity checks downstream (T021).
 const EMPTY_COLUMNS: ColumnData[] = [];
+
+/** Shared by the mobile and desktop board rows so both thread the same sortable index. */
+interface BoardColumnsProps {
+  columns: ColumnData[];
+  boardId: number;
+  nextColumnIdById: Map<number, number>;
+  moveTargets: Array<Pick<ColumnData, 'id' | 'name'>>;
+  filterActive: boolean;
+  filters?: BoardColumnFilters;
+  onAddColumn: () => void;
+  isMobile: boolean;
+}
+
+export function BoardColumns({
+  columns,
+  boardId,
+  nextColumnIdById,
+  moveTargets,
+  filterActive,
+  filters,
+  onAddColumn,
+  isMobile,
+}: BoardColumnsProps) {
+  return (
+    <div className={cn('flex h-full gap-4 p-4 pb-4', !isMobile && 'gap-6 p-6 pb-6', 'min-w-max')}>
+      {columns.map((column, index) => (
+        <Column
+          key={column.id}
+          column={column}
+          boardId={boardId}
+          index={index}
+          canReorder={columns.length > 1}
+          nextColumnId={nextColumnIdById.get(column.id)}
+          moveTargets={moveTargets}
+          filterActive={filterActive}
+          filters={filters}
+        />
+      ))}
+      {/* Outside the sortable items: dropping here cancels, never reorders. */}
+      <AddColumnButton onClick={onAddColumn} />
+    </div>
+  );
+}
 
 export function BoardView() {
   const { boardId } = useParams<{ boardId: string }>();
@@ -338,43 +381,46 @@ export function BoardView() {
         ) : view === 'board' ? (
           isMobile ? (
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex h-full min-h-0 flex-1 overflow-x-auto overflow-y-hidden touch-pan-x" ref={boardScrollRef}>
+              {/* `relative` makes this the containing block for sr-only
+                  descendants; otherwise their absolute position escapes the
+                  overflow clip and adds a document-level scrollbar. */}
+              <div
+                className="relative flex h-full min-h-0 flex-1 overflow-x-auto overflow-y-hidden touch-pan-x"
+                ref={boardScrollRef}
+                data-testid="board-scroll-container"
+              >
                 <DragDropContext boardId={id} filters={serverFilters}>
-                  <div className="flex h-full min-w-max gap-4 p-4 pb-4">
-                    {filteredColumns.map((column) => (
-                      <Column
-                        key={column.id}
-                        column={column}
-                        boardId={id}
-                        nextColumnId={nextColumnIdById.get(column.id)}
-                        moveTargets={moveTargets}
-                        filterActive={filterActive}
-                        filters={serverFilters}
-                      />
-                    ))}
-                    <AddColumnButton onClick={handleAddColumn} />
-                  </div>
+                  <BoardColumns
+                    columns={filteredColumns}
+                    boardId={id}
+                    nextColumnIdById={nextColumnIdById}
+                    moveTargets={moveTargets}
+                    filterActive={filterActive}
+                    filters={serverFilters}
+                    onAddColumn={handleAddColumn}
+                    isMobile
+                  />
                 </DragDropContext>
               </div>
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex h-full min-h-0 flex-1 overflow-x-auto overflow-y-hidden" ref={boardScrollRef}>
+              <div
+                className="relative flex h-full min-h-0 flex-1 overflow-x-auto overflow-y-hidden"
+                ref={boardScrollRef}
+                data-testid="board-scroll-container"
+              >
                 <DragDropContext boardId={id} filters={serverFilters}>
-                  <div className="flex h-full gap-6 p-6 pb-6">
-                    {filteredColumns.map((column) => (
-                      <Column
-                        key={column.id}
-                        column={column}
-                        boardId={id}
-                        nextColumnId={nextColumnIdById.get(column.id)}
-                        moveTargets={moveTargets}
-                        filterActive={filterActive}
-                        filters={serverFilters}
-                      />
-                    ))}
-                    <AddColumnButton onClick={handleAddColumn} />
-                  </div>
+                  <BoardColumns
+                    columns={filteredColumns}
+                    boardId={id}
+                    nextColumnIdById={nextColumnIdById}
+                    moveTargets={moveTargets}
+                    filterActive={filterActive}
+                    filters={serverFilters}
+                    onAddColumn={handleAddColumn}
+                    isMobile={false}
+                  />
                 </DragDropContext>
               </div>
             </div>

@@ -13,6 +13,8 @@ import {
   type ColumnListFilters,
 } from './columns.api';
 import { fetchCards, type CardListFilters } from '../cards/cards.api';
+import { useToastHelpers } from '@/lib/toast-helpers';
+import { currentSessionEpoch } from '@/lib/query-client-reset';
 
 export const BOARD_COLUMNS_EMBED_LIMIT = 10;
 export const COLUMN_CARD_PAGE_SIZE = 20;
@@ -78,6 +80,85 @@ export function useUpdateColumn() {
       queryClient.invalidateQueries({ queryKey: ['board-cards'] });
     },
   });
+}
+
+export interface ReorderColumnVariables {
+  id: number;
+  position: number;
+  /** Query key captured at drag start — never recomputed from current filters. */
+  activeKey: readonly unknown[];
+  optimistic?: (old: Column[] | undefined) => Column[] | undefined;
+}
+
+interface ReorderColumnContext {
+  previous: Column[] | undefined;
+  activeKey: readonly unknown[];
+  sessionEpoch: number;
+}
+
+/**
+ * Column reorder mutation (T055). Unlike `useUpdateColumn` it never globally
+ * invalidates `['columns']` and it refreshes the board summary that carries
+ * `ColumnSummary.position`. The PATCH body is always exactly `{position}`.
+ */
+export function useReorderColumn({
+  boardId,
+  activeKey: fallbackActiveKey,
+}: {
+  boardId: number;
+  activeKey?: readonly unknown[];
+}) {
+  const queryClient = useQueryClient();
+  const { showError } = useToastHelpers();
+  const submittingRef = useRef(false);
+
+  const mutation = useMutation<unknown, unknown, ReorderColumnVariables, ReorderColumnContext>({
+    mutationFn: ({ id, position }) => updateColumn(id, { position }),
+    onMutate: async ({ activeKey, optimistic }) => {
+      const key = activeKey ?? fallbackActiveKey;
+      if (!key) throw new Error('useReorderColumn requires a captured active query key');
+      await queryClient.cancelQueries({ queryKey: key as unknown[] });
+      const previous = queryClient.getQueryData<Column[]>(key as unknown[]);
+      if (optimistic) {
+        queryClient.setQueryData<Column[] | undefined>(key as unknown[], optimistic);
+      }
+      return { previous, activeKey: key, sessionEpoch: currentSessionEpoch() };
+    },
+    onError: (error, _variables, context) => {
+      if (context?.sessionEpoch !== undefined && context.sessionEpoch !== currentSessionEpoch()) {
+        return;
+      }
+      if (context) {
+        queryClient.setQueryData(context.activeKey as unknown[], context.previous);
+      }
+      showError(
+        'Failed to reorder columns',
+        error instanceof Error ? error.message : 'Something went wrong',
+      );
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['columns', boardId] });
+      queryClient.invalidateQueries({ queryKey: ['board', boardId] });
+    },
+  });
+
+  // React Query's `isPending` flips only after a re-render, so two synchronous
+  // drops could otherwise interleave their onMutate snapshots. A ref guard
+  // serializes them without waiting for React.
+  const mutateAsync = useCallback(
+    async (variables: ReorderColumnVariables) => {
+      if (submittingRef.current) return undefined;
+      submittingRef.current = true;
+      try {
+        return await mutation.mutateAsync(variables);
+      } finally {
+        submittingRef.current = false;
+      }
+    },
+    [mutation],
+  );
+
+  return { ...mutation, mutateAsync };
 }
 
 export function useDeleteColumn() {

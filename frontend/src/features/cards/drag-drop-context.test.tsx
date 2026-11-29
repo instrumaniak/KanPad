@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor } from '@testing-library/react';
 import type { Card } from './use-cards';
 import type { Column } from '../columns/columns.api';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DragDropContext } from './drag-drop-context';
 import React from 'react';
 import type { DropAnimation } from '@dnd-kit/dom';
@@ -10,6 +10,7 @@ import { KeyboardSensor, PointerSensor, PointerActivationConstraints } from '@dn
 
 const mockMutations = vi.hoisted(() => ({
   anchorMoveMutateAsync: vi.fn().mockResolvedValue({}),
+  reorderColumnMutateAsync: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock('./use-cards', async () => {
@@ -31,6 +32,33 @@ vi.mock('./use-cards', async () => {
     },
   };
 });
+
+vi.mock('../columns/use-columns', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../columns/use-columns')>();
+  const { useQueryClient } = await import('@tanstack/react-query');
+  return {
+    ...actual,
+    useReorderColumn: () => {
+      const qc = useQueryClient();
+      return {
+        mutateAsync: async (args: {
+          id: number;
+          position: number;
+          activeKey: readonly unknown[];
+          optimistic?: (old: unknown) => unknown;
+        }) => {
+          await mockMutations.reorderColumnMutateAsync(args);
+          if (args?.optimistic && args?.activeKey) {
+            qc.setQueryData(args.activeKey as unknown[], args.optimistic as (old: unknown) => unknown);
+          }
+          return {};
+        },
+      };
+    },
+  };
+});
+
+const fakeManager = vi.hoisted(() => ({ current: null as unknown }));
 
 const toastSpy = vi.hoisted(() => vi.fn());
 
@@ -87,6 +115,7 @@ vi.mock('@dnd-kit/react', async (importOriginal) => {
       dragOverlayProps.dropAnimation = dropAnimation;
       return <div data-testid="drag-overlay">{children}</div>;
     }),
+    useDragDropManager: () => fakeManager.current,
   };
 });
 
@@ -550,5 +579,420 @@ describe('DragDropContext', () => {
     expect(dndHandlers.current?.onDragStart).toBeUndefined();
     expect(dndHandlers.current?.onDragEnd).toBeUndefined();
     expect(dndHandlers.current?.onDragOver).toBeUndefined();
+  });
+});
+
+function ColumnNodes({ queryKey }: { queryKey: unknown[] }) {
+  const queryClient = useQueryClient();
+  useQuery({
+    queryKey,
+    queryFn: async () => queryClient.getQueryData<Column[]>(queryKey) ?? [],
+    staleTime: Infinity,
+  });
+  const columns = queryClient.getQueryData<Column[]>(queryKey) ?? [];
+  return (
+    <div data-testid="column-nodes">
+      {columns.map((column) => <div key={column.id} data-column-id={column.id} />)}
+    </div>
+  );
+}
+
+describe('column reorder', () => {
+  let originalMatchMedia: typeof window.matchMedia;
+
+  const makeColumn = (id: number, position: number, name: string) => ({
+    id, name, position, board_id: 1,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    cards: [],
+    total_cards: 2,
+    matching_cards: 1,
+  }) as unknown as Column;
+
+  const makeColumns = () => [
+    makeColumn(1, 0, 'Alpha'),
+    makeColumn(2, 1, 'Beta'),
+    makeColumn(3, 2, 'Gamma'),
+  ];
+
+  const source = (column: Column, index: number) => ({
+    id: `column-order-${column.id}`,
+    type: 'column',
+    data: { columnId: column.id },
+    sortable: { index, initialIndex: index },
+  });
+
+  const renderHarness = (options?: { filters?: { search: string }; key?: unknown[] }) => {
+    const key = options?.key ?? ['columns', 1];
+    const queryClient = new QueryClient();
+    const columns = makeColumns();
+    queryClient.setQueryData<Column[]>(key, columns);
+    queryClient.setQueryData<Column[]>(['columns', 1], columns);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const view = (filters?: { search: string }) => (
+      <QueryClientProvider client={queryClient}>
+        <DragDropContext boardId={1} filters={filters}>
+          <button data-testid="test-grip" />
+          <ColumnNodes queryKey={key} />
+        </DragDropContext>
+      </QueryClientProvider>
+    );
+    const rendered = render(view(options?.filters));
+    return {
+      queryClient,
+      key,
+      invalidateSpy,
+      columns,
+      rerenderWith: (filters?: { search: string }) => rendered.rerender(view(filters)),
+    };
+  };
+
+  const startDrag = (column: Column, index = 0) => {
+    act(() => {
+      dndHandlers.current?.onDragStart?.({ operation: { source: source(column, index) } });
+    });
+  };
+
+  const dragOverTo = (active: Column, targetColumn: Column, targetIndex: number) => {
+    act(() => {
+      dndHandlers.current?.onDragOver?.({
+        operation: {
+          source: source(active, 0),
+          target: source(targetColumn, targetIndex),
+        },
+        preventDefault: () => {},
+      });
+    });
+  };
+
+  const flushRaf = () => {
+    act(() => {
+      const cb = rafQueue.queue.shift();
+      if (cb) cb();
+    });
+  };
+
+  const endDrag = async (
+    active: Column,
+    targetColumn?: Column,
+    canceled = false,
+    activatorEvent?: Event,
+  ) => {
+    await act(async () => {
+      await dndHandlers.current?.onDragEnd?.({
+        operation: {
+          source: source(active, 0),
+          target: targetColumn ? source(targetColumn, 0) : undefined,
+          activatorEvent,
+        },
+        canceled,
+      });
+    });
+  };
+
+  const nodeIds = () =>
+    Array.from(document.querySelectorAll('[data-testid="column-nodes"] [data-column-id]'))
+      .map((node) => Number(node.getAttribute('data-column-id')));
+
+  beforeEach(() => {
+    originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    rafQueue.queue = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+      rafQueue.queue.push(cb);
+      return rafQueue.queue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => { rafQueue.queue = []; });
+    dndHandlers.current = null;
+    fakeManager.current = null;
+    mockMutations.reorderColumnMutateAsync.mockClear();
+    mockMutations.anchorMoveMutateAsync.mockClear();
+    toastSpy.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    if (originalMatchMedia) {
+      Object.defineProperty(window, 'matchMedia', { writable: true, value: originalMatchMedia });
+    }
+  });
+
+  it('posts exactly one PATCH with the final position and keeps the cache-driven order', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    await waitFor(() => expect(nodeIds()).toEqual([2, 3, 1]));
+
+    await endDrag(columns[0], columns[2]);
+    expect(mockMutations.reorderColumnMutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockMutations.reorderColumnMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 1, position: 2, activeKey: key }),
+    );
+    expect(mockMutations.anchorMoveMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 3, 1]);
+    expect(nodeIds()).toEqual([2, 3, 1]);
+  });
+
+  it('does not call the API from dragOver (one PATCH per committed drag)', () => {
+    const { queryClient, key } = renderHarness();
+    startDrag(queryClient.getQueryData<Column[]>(key)![0]);
+    for (let i = 0; i < 10; i += 1) {
+      dragOverTo(queryClient.getQueryData<Column[]>(key)![2], queryClient.getQueryData<Column[]>(key)![2], 2);
+    }
+    flushRaf();
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(mockMutations.anchorMoveMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('skips the PATCH on a no-op drop on its own column', async () => {
+    const { queryClient, key, invalidateSpy } = renderHarness();
+    const active = queryClient.getQueryData<Column[]>(key)![0];
+    startDrag(active);
+    await endDrag(active, active);
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['columns', 1] });
+  });
+
+  it('event.canceled restores the drag-start order without a PATCH', async () => {
+    const { queryClient, key, invalidateSpy } = renderHarness();
+    const columns = queryClient.getQueryData<Column[]>(key)!;
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    await waitFor(() => expect(nodeIds()).toEqual([2, 3, 1]));
+
+    await endDrag(columns[0], columns[2], true);
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['columns', 1] });
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+    await waitFor(() => expect(nodeIds()).toEqual([1, 2, 3]));
+  });
+
+  it('cancel does not replay an unflushed dragOver frame', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    expect(rafQueue.queue).toHaveLength(1);
+
+    await endDrag(columns[0], columns[2], true);
+    expect(rafQueue.queue).toHaveLength(0);
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('treats a drop with no target as a cancel', async () => {
+    const { queryClient, key } = renderHarness();
+    const columns = queryClient.getQueryData<Column[]>(key)!;
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+
+    await endDrag(columns[0], undefined);
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('restores the true drag-start order when the PATCH fails', async () => {
+    mockMutations.reorderColumnMutateAsync.mockRejectedValueOnce(new Error('boom'));
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 3, 1]);
+
+    await endDrag(columns[0], columns[2]);
+    // The hook's onMutate snapshot is already reordered, so the provider must
+    // restore the order captured at drag start, not that snapshot.
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('skips the PATCH after a drag-out-and-back round trip', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    dragOverTo(columns[0], columns[1], 1);
+    flushRaf();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+
+    await endDrag(columns[0], columns[1]);
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('treats a drop on Add Column as cancel and restores the drag-start order', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+
+    await act(async () => {
+      await dndHandlers.current?.onDragEnd?.({
+        operation: {
+          source: source(columns[0], 0),
+          target: { id: 'add-column', data: {} },
+        },
+        canceled: false,
+      });
+    });
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+
+  it('rejects a second drag started while the first PATCH is in flight', async () => {
+    let resolveRequest!: (value: unknown) => void;
+    mockMutations.reorderColumnMutateAsync.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRequest = resolve; }),
+    );
+    const { queryClient, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    const first = endDrag(columns[0], columns[2]);
+
+    startDrag(columns[1]);
+    dragOverTo(columns[1], columns[0], 0);
+    flushRaf();
+    await endDrag(columns[1], columns[0]);
+
+    expect(mockMutations.reorderColumnMutateAsync).toHaveBeenCalledTimes(1);
+    resolveRequest({});
+    await first;
+    expect(new Set(queryClient.getQueryData<Column[]>(['columns', 1])!.map((c) => c.id)).size).toBe(3);
+  });
+
+  it('restores focus to the keyboard grip when dnd-kit detaches it', async () => {
+    fakeManager.current = {
+      dragOperation: {
+        source: source(makeColumn(1, 0, 'Alpha'), 0),
+        status: { idle: false },
+        activatorEvent: new KeyboardEvent('keydown', { key: 'Space' }),
+      },
+    };
+    const { columns } = renderHarness();
+    const grip = screen.getByTestId('test-grip');
+    grip.focus();
+    expect(document.activeElement).toBe(grip);
+
+    await act(async () => {
+      dndHandlers.current?.onDragStart?.({
+        operation: {
+          source: source(columns[0], 0),
+          activatorEvent: new KeyboardEvent('keydown', { key: 'Space' }),
+        },
+      });
+    });
+    await act(async () => {
+      grip.blur();
+      grip.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }));
+    });
+    expect(document.activeElement).toBe(grip);
+  });
+
+  it('never leaves duplicate column nodes after settle (no ghost DOM)', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    await endDrag(columns[0], columns[2]);
+    expect(document.querySelectorAll('[data-column-id]')).toHaveLength(3);
+    expect(new Set(nodeIds()).size).toBe(3);
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 3, 1]);
+  });
+
+  it('renders exactly one compact column preview during a column drag and none after drop', async () => {
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    const preview = screen.getByTestId('column-drag-preview');
+    expect(preview).toHaveTextContent('Alpha');
+    expect(preview).toHaveTextContent('·2');
+    expect(screen.getAllByTestId('drag-overlay')).toHaveLength(1);
+
+    await endDrag(columns[0], columns[2]);
+    expect(screen.queryByTestId('column-drag-preview')).not.toBeInTheDocument();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 3, 1]);
+  });
+
+  it('uses the filters captured at drag start even when filters change mid-drag', async () => {
+    const filters = { search: 'foo' };
+    const key = ['columns', 1, filters];
+    const { queryClient, rerenderWith } = renderHarness({ filters, key });
+    const columns = queryClient.getQueryData<Column[]>(key)!;
+    startDrag(columns[0]);
+    // Change the live filters AFTER the drag started: every cache read/write
+    // must still target the key captured in handleDragStart.
+    rerenderWith({ search: 'bar' });
+    dragOverTo(columns[0], columns[2], 2);
+    flushRaf();
+    await endDrag(columns[0], columns[2]);
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 3, 1]);
+    expect(queryClient.getQueryData<Column[]>(['columns', 1])!.map((c) => c.id)).toEqual([1, 2, 3]);
+    expect(mockMutations.reorderColumnMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ activeKey: key }),
+    );
+  });
+
+  it('moves columns with ArrowLeft/ArrowRight and announces each step, ignoring up/down', async () => {
+    const manager = {
+      dragOperation: {
+        source: source(makeColumn(1, 0, 'Alpha'), 0),
+        status: { idle: false },
+        activatorEvent: new KeyboardEvent('keydown', { key: 'Space' }),
+      },
+    };
+    fakeManager.current = manager;
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }));
+    });
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    });
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 1, 3]);
+    expect(screen.getByTestId('dnd-keyboard-status')).toHaveTextContent(
+      'Column Alpha moved to position 2 of 3',
+    );
+
+    // dnd-kit reports the SOURCE as target for keyboard drops (no dragOver).
+    await endDrag(columns[0], columns[0], false, new KeyboardEvent('keydown', { key: 'Space' }));
+    expect(mockMutations.reorderColumnMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 1, position: 1 }),
+    );
+  });
+
+  it('Escape cancel keeps the drag-start order and posts no PATCH', async () => {
+    const manager = {
+      dragOperation: {
+        source: source(makeColumn(1, 0, 'Alpha'), 0),
+        status: { idle: false },
+        activatorEvent: new KeyboardEvent('keydown', { key: 'Space' }),
+      },
+    };
+    fakeManager.current = manager;
+    const { queryClient, key, columns } = renderHarness();
+    startDrag(columns[0]);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    });
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([2, 1, 3]);
+
+    await endDrag(columns[0], columns[0], true);
+    expect(mockMutations.reorderColumnMutateAsync).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<Column[]>(key)!.map((c) => c.id)).toEqual([1, 2, 3]);
   });
 });

@@ -16,12 +16,11 @@
 //! `MAX(position) FOR UPDATE` provided. `columns` is a reserved word:
 //! always backticked.
 //!
-//! `DATETIME` selects need NO type override: with the in-tree session store
-//! (T65) the `sqlx` `time` feature is no longer enabled, so `query!` maps a
-//! bare `DATETIME` to `chrono::NaiveDateTime` natively.
+//! `DATETIME` selects need NO type override: after T045 there is exactly one datetime crate (`time`) enabled for sqlx,
+//! so `query!` maps a bare `DATETIME` to `time::PrimitiveDateTime` natively.
 
-use chrono::NaiveDateTime;
 use sqlx::{MySql, MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::{BoardId, ColumnId},
@@ -44,9 +43,9 @@ pub struct ColumnRow {
     /// Wire position (0-based, computed).
     pub position: i32,
     /// `columns.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `columns.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Fetch one owned column (join proves ownership: foreign/missing id →

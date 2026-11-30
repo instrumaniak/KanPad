@@ -218,7 +218,7 @@ pub async fn update_card(
 ) -> Result<Json<CardBody>, AppError> {
     let user_id = auth.user_id.get();
     let id = id.get();
-    let due_date: Option<Option<chrono::NaiveDateTime>> = input
+    let due_date: Option<Option<time::PrimitiveDateTime>> = input
         .due_date
         .as_ref()
         .map(|nullable| {

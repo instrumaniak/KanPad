@@ -287,6 +287,38 @@ jobs:
           fi
           echo 'OK: no format!-built SQL in store.rs'
 
+      # T045: one datetime crate in the tree. `-w` is mandatory — the word
+      # `ASYNCHRONOUSLY` at tests/api/metrics.rs:159 must stay untouched, and
+      # `grep -i chrono` can never reach zero. The generated schema is scanned
+      # too: ToSchema doc comments leak crate names into openapi.json/schema.d.ts.
+      - name: grep gate — no chrono in backend-rs / generated schema
+        # Repo-root working directory (no `working-directory:` override): the
+        # paths below are given from the repository root on purpose.
+        run: |
+          set -euo pipefail
+          # Fail loudly if this step is ever moved out of the checkout: a
+          # swallowed `git grep: not a git repository` would make the gate
+          # vacuously green. `git grep` exits 0 (hits), 1 (no hits) or >1
+          # (real error); only the first two are acceptable here.
+          test "$(git rev-parse --is-inside-work-tree)" = "true"
+          status=0
+          # `|| status=$?` is OUTSIDE the command substitution so the
+          # subshell's exit code propagates to the parent shell; an assignment
+          # whose RHS is a failed command-substitution would otherwise let
+          # `set -e` abort early, and `status=$?` inside `$()` would set it
+          # only in the subshell.
+          hits="$(git grep -nw chrono -- backend-rs frontend/src/lib/api/schema.d.ts)" || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "FAIL: git grep errored with status $status"
+            exit 1
+          fi
+          if [ -n "$hits" ]; then
+            echo 'FAIL: chrono re-introduced:'
+            echo "$hits"
+            exit 1
+          fi
+          echo 'OK: no chrono in backend-rs or generated schema'
+
       # -- 3. migrate run + migrate info (pending=0) -----------------------
       # sqlx-cli pinned exactly as T02 specifies — the canonical cache gate
       # stays with the CLI. (The backend-rs binary's own `migrate` subcommand
@@ -403,10 +435,17 @@ jobs:
       # aligned (`kanpad` in both committed cache and CI DB), the check runs
       # against the live DB and verifies the committed SQL matches the committed
       # metadata directly — no `SQLX_OFFLINE` offset needed.
+      # T045: the `SQLX_OFFLINE: "true"` below was dead — sqlx-cli 0.9 forces
+      # `SQLX_OFFLINE=false` on its inner `cargo check`, so this gate is
+      # ONLINE against the `kanpad` DB. Kept as documentation of the split:
+      # clippy + openapi export are offline (committed cache); llvm-cov and
+      # the MariaDB leg are online. The MariaDB test step flips back to
+      # `"true"` because `cargo test` builds test binaries the prepare check
+      # did not build.
       - name: sqlx prepare --check --workspace --all -- --locked --all-targets
         working-directory: backend-rs
         env:
-          SQLX_OFFLINE: "true"
+          SQLX_OFFLINE: "false" # sqlx-cli overrides this; the check is online
         run: cargo sqlx prepare --check --workspace --all -- --locked --all-targets
 
       # -- 6. test + coverage floor (T62) -----------------------------------
@@ -638,7 +677,13 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --lib common::session_store
+          cargo test --locked --lib common::card_filters
+          cargo test --locked --lib common::time
+          cargo test --locked --lib common::validation
+          cargo test --locked --lib features::cards::types
           cargo test --locked --test api sql_portability
+          cargo test --locked --test api cards_filters
+          cargo test --locked --test api cards_board_list
           cargo test --locked --test api auth_session
           cargo test --locked --test api sort_key_migration
           cargo test --locked --test api sort_key_ordering

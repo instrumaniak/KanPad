@@ -34,9 +34,9 @@ pub struct UpdateTagInput {
     pub color: Option<String>,
 }
 
-/// Wire tag item: timestamps render as UTC ISO-8601 strings (`NaiveDateTime`
-/// has no utoipa `ToSchema` impl with the `chrono` feature off, so the store
-/// formats once here instead of leaking the representation into handlers).
+/// Wire tag item: timestamps render as UTC ISO-8601 strings
+/// (`PrimitiveDateTime` has no utoipa `ToSchema` impl, so the store formats
+/// once here instead of leaking the representation into handlers).
 /// Tags carry `created_at` ONLY — no `updated_at` by design (see
 /// `30-db-schema.md`; tags are rename-light).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]

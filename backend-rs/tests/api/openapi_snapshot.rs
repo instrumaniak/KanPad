@@ -78,6 +78,72 @@ fn snapshot_carries_envelopes_errors_and_paths() {
     }
 }
 
+/// Field-shape pin: a wrong-but-consistently regenerated artifact must fail.
+/// `export-openapi` twice with an empty diff is not sufficient — the shape of
+/// the timestamp fields is the real wire contract, and it must survive the
+/// datetime-crate migration unchanged.
+#[test]
+fn timestamp_fields_keep_wire_shape() {
+    let spec: serde_json::Value =
+        serde_json::from_str(&generated()).expect("generated spec must parse");
+    let schemas = &spec["components"]["schemas"];
+
+    // Every output schema carrying both timestamps: plain strings, required.
+    for name in [
+        "BoardCardListItem",
+        "BoardDetailResponse",
+        "BoardListResponse",
+        "CardDetailResponse",
+        "CardSummary",
+        "ChecklistItemResponse",
+        "ChecklistResponse",
+        "ColumnResponse",
+        "LabelResponse",
+        "NoteDetailResponse",
+        "ProjectResponse",
+    ] {
+        let schema = &schemas[name];
+        let required = schema["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} has a required[]"));
+        for field in ["created_at", "updated_at"] {
+            assert_eq!(
+                schema["properties"][field]["type"].as_str(),
+                Some("string"),
+                "{name}.{field} must stay a string"
+            );
+            assert!(
+                required.iter().any(|value| value.as_str() == Some(field)),
+                "{name}.{field} must stay required"
+            );
+        }
+    }
+    // Tags carry `created_at` only (by design), still a required string.
+    assert_eq!(
+        schemas["TagResponse"]["properties"]["created_at"]["type"].as_str(),
+        Some("string")
+    );
+
+    // `due_date` stays a string (plain or in a nullable union) and is never
+    // required — explicit null clears it, missing means "leave untouched".
+    for name in ["BoardCardListItem", "CardDetailResponse", "CardSummary"] {
+        let schema = &schemas[name];
+        let ty = &schema["properties"]["due_date"]["type"];
+        let includes_string = ty.as_str() == Some("string")
+            || ty
+                .as_array()
+                .is_some_and(|values| values.iter().any(|v| v.as_str() == Some("string")));
+        assert!(includes_string, "{name}.due_date must stay a string");
+        let required = schema["required"].as_array().expect("required[]");
+        assert!(
+            !required
+                .iter()
+                .any(|value| value.as_str() == Some("due_date")),
+            "{name}.due_date must not be required"
+        );
+    }
+}
+
 /// `GET /api-docs/openapi.json` serves the committed bytes verbatim as
 /// `application/json` (proves serve == export without touching the DB).
 #[tokio::test]

@@ -37,9 +37,9 @@ pub struct UpdateLabelInput {
     pub color: Option<String>,
 }
 
-/// Wire label item: timestamps render as UTC ISO-8601 strings (`NaiveDateTime`
-/// has no utoipa `ToSchema` impl with the `chrono` feature off, so the store
-/// formats once here instead of leaking the representation into handlers).
+/// Wire label item: timestamps render as UTC ISO-8601 strings
+/// (`PrimitiveDateTime` has no utoipa `ToSchema` impl, so the store formats
+/// once here instead of leaking the representation into handlers).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct LabelResponse {
     /// `labels.id` (`INT` ↔ `i32` newtype).

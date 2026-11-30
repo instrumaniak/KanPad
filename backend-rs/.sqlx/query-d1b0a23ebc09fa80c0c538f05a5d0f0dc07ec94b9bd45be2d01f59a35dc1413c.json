@@ -1,6 +1,6 @@
 {
   "db_name": "MySQL",
-  "query": "SELECT k.`id`, k.`title`, k.`column_id`, (CASE WHEN k.`description` IS NOT NULL AND k.`description` REGEXP '[^[:space:]]' THEN 1 ELSE 0 END) AS \"has_description!: i64\", k.`due_date` AS \"due_date: chrono::NaiveDateTime\", k.`created_at` AS \"created_at: chrono::NaiveDateTime\", k.`updated_at` AS \"updated_at: chrono::NaiveDateTime\" FROM `cards` k WHERE k.`column_id` IN (SELECT c.`id` FROM `columns` c WHERE c.`board_id` = ?) ORDER BY k.`column_id` ASC, k.`sort_key` ASC, k.`id` ASC",
+  "query": "SELECT k.`id`, k.`title`, k.`column_id`, (CASE WHEN k.`description` IS NOT NULL AND k.`description` REGEXP '[^[:space:]]' THEN 1 ELSE 0 END) AS \"has_description!: i64\", k.`due_date` AS \"due_date: time::PrimitiveDateTime\", k.`created_at` AS \"created_at: time::PrimitiveDateTime\", k.`updated_at` AS \"updated_at: time::PrimitiveDateTime\" FROM `cards` k WHERE k.`column_id` IN (SELECT c.`id` FROM `columns` c WHERE c.`board_id` = ?) ORDER BY k.`column_id` ASC, k.`sort_key` ASC, k.`id` ASC",
   "describe": {
     "columns": [
       {
@@ -64,7 +64,7 @@
       },
       {
         "ordinal": 4,
-        "name": "due_date: chrono::NaiveDateTime",
+        "name": "due_date: time::PrimitiveDateTime",
         "type_info": {
           "type": "Datetime",
           "flags": "MULTIPLE_KEY | BINARY",
@@ -80,7 +80,7 @@
       },
       {
         "ordinal": 5,
-        "name": "created_at: chrono::NaiveDateTime",
+        "name": "created_at: time::PrimitiveDateTime",
         "type_info": {
           "type": "Datetime",
           "flags": "NOT_NULL | BINARY",
@@ -96,7 +96,7 @@
       },
       {
         "ordinal": 6,
-        "name": "updated_at: chrono::NaiveDateTime",
+        "name": "updated_at: time::PrimitiveDateTime",
         "type_info": {
           "type": "Datetime",
           "flags": "NOT_NULL | BINARY",
@@ -124,5 +124,5 @@
       false
     ]
   },
-  "hash": "ca87f8eaf21ec2084c8a3a94ab73b706d7ff3f341711fe28a499919fce7b50fc"
+  "hash": "d1b0a23ebc09fa80c0c538f05a5d0f0dc07ec94b9bd45be2d01f59a35dc1413c"
 }

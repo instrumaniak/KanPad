@@ -97,9 +97,9 @@ impl ProjectListQuery {
 
 /// Wire project item: `board_count` is real (single `LEFT JOIN ... GROUP BY`
 /// aggregation — the old Nest `boardCount: 0` stub is dropped) and
-/// timestamps render as UTC ISO-8601 strings (`NaiveDateTime` has no utoipa
-/// `ToSchema` impl with the `chrono` feature off, so the store formats once
-/// here instead of leaking the representation into every handler).
+/// timestamps render as UTC ISO-8601 strings (`PrimitiveDateTime` has no
+/// utoipa `ToSchema` impl, so the store formats once here instead of leaking
+/// the representation into every handler).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProjectResponse {
     /// `projects.id` (`INT` ↔ `i32` newtype).
@@ -131,11 +131,10 @@ mod tests {
 
     #[test]
     fn timestamp_renders_fixed_shape_utc() {
-        let parsed = chrono::NaiveDateTime::parse_from_str(
-            "2026-10-11 12:34:56.123456",
-            "%Y-%m-%d %H:%M:%S%.f",
-        )
-        .expect("fixture datetime parses");
+        let parsed = time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(2026, time::Month::October, 11).expect("date"),
+            time::Time::from_hms_micro(12, 34, 56, 123_456).expect("time"),
+        );
         assert_eq!(format_timestamp(&parsed), "2026-10-11T12:34:56.123456Z");
     }
 

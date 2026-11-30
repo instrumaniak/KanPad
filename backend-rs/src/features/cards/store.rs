@@ -26,11 +26,10 @@
 //! List queries never `SELECT` the `description` TEXT: `has_description`
 //! comes from a SQL `CASE` (boolean only), `checklist_progress` from a batch
 //! aggregation (present only when the card owns at least one checklist).
-//! `query!` `DATETIME` selects need NO type override: with the in-tree
-//! session store (T65) the `sqlx` `time` feature is no longer enabled, so
-//! `query!` maps a bare `DATETIME` to `chrono::NaiveDateTime` natively.
-//! Nullable
-//! selects override with the INNER type (sqlx wraps nullable columns in
+//! `query!` `DATETIME` selects need NO type override: after T045 there is
+//! exactly one datetime crate (`time`) enabled for sqlx, so `query!` maps a
+//! bare `DATETIME` to `time::PrimitiveDateTime` natively with no ambiguity.
+//! Nullable selects override with the INNER type (sqlx wraps nullable columns in
 //! `Option` itself). `COUNT()` decodes as `i64` (`LONGLONG`); `tinyint`
 //! decodes as `i8` (compare `!= 0` in Rust); `COUNT(CASE …)` — never `SUM()`
 //! — because `SUM()` of an exact-value argument returns `DECIMAL`, which has
@@ -39,8 +38,8 @@
 //! One query per fetch fn (an executor value moves, so multi-select flows
 //! live in the caller, which orchestrates pool/tx borrows).
 
-use chrono::NaiveDateTime;
 use sqlx::{MySql, MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::{
@@ -75,11 +74,11 @@ pub struct CardRow {
     /// lists).
     pub description: Option<String>,
     /// `cards.due_date` (`None` = unset).
-    pub due_date: Option<NaiveDateTime>,
+    pub due_date: Option<PrimitiveDateTime>,
     /// `cards.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `cards.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Fetch one owned card (join proves ownership: foreign/missing id →
@@ -222,7 +221,7 @@ pub async fn insert_card<'e, E>(
     title: &str,
     sort_key: &str,
     description: Option<&str>,
-    due_date: Option<NaiveDateTime>,
+    due_date: Option<PrimitiveDateTime>,
 ) -> Result<i32, AppError>
 where
     E: MySqlExecutor<'e>,
@@ -254,7 +253,7 @@ pub struct CardPatch<'a> {
     /// Description change (`None` = untouched).
     pub description: Option<Option<&'a str>>,
     /// Due-date change (`None` = untouched).
-    pub due_date: Option<Option<NaiveDateTime>>,
+    pub due_date: Option<Option<PrimitiveDateTime>>,
 }
 
 impl CardPatch<'_> {
@@ -470,9 +469,9 @@ pub struct DetailChecklistRow {
     /// Checklist title.
     pub title: String,
     /// `checklists.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `checklists.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Checklists for one card (`id` order).
@@ -519,9 +518,9 @@ pub struct DetailItemRow {
     /// Wire position (0-based, computed per checklist at read).
     pub position: i32,
     /// `checklist_items.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `checklist_items.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Items for all of one card's checklists (`checklist_id, sort_key ASC`) via
@@ -660,11 +659,11 @@ struct CardPageRow {
     /// `cards.column_id`.
     column_id: i32,
     /// `cards.due_date` (`None` = unset).
-    due_date: Option<NaiveDateTime>,
+    due_date: Option<PrimitiveDateTime>,
     /// `cards.created_at`.
-    created_at: NaiveDateTime,
+    created_at: PrimitiveDateTime,
     /// `cards.updated_at`.
-    updated_at: NaiveDateTime,
+    updated_at: PrimitiveDateTime,
 }
 
 /// One TEXT-free page row: `(id, title, has_description, column_id, position,
@@ -675,9 +674,9 @@ pub type CardPageTuple = (
     bool,
     i32,
     i32,
-    Option<NaiveDateTime>,
-    NaiveDateTime,
-    NaiveDateTime,
+    Option<PrimitiveDateTime>,
+    PrimitiveDateTime,
+    PrimitiveDateTime,
 );
 
 /// One label link for a page: `(card_id, label_id, name, color)`.
@@ -719,8 +718,8 @@ where
     // `QueryBuilder` (not `query!`): pagination binds ride dynamic decoding.
     // Types mirror the `query!` overrides in [`fetch_card_owned`]: the
     // `CASE` flag arrives integer (`!= 0` in Rust), `DATETIME` decodes
-    // straight into `chrono` (the `time`-crate mapping quirk only affects the
-    // `query!` macros).
+    // straight into `PrimitiveDateTime` (no macro type ambiguity remains
+    // after the datetime-crate swap).
     let rows: Vec<CardPageRow> = builder
         .build_query_as()
         .fetch_all(ex)
@@ -883,9 +882,9 @@ struct BoardCardPageRow {
     column_id: i32,
     column_name: String,
     position: i64,
-    due_date: Option<NaiveDateTime>,
-    created_at: NaiveDateTime,
-    updated_at: NaiveDateTime,
+    due_date: Option<PrimitiveDateTime>,
+    created_at: PrimitiveDateTime,
+    updated_at: PrimitiveDateTime,
 }
 
 /// Shared board-scope WHERE for board card count/page queries. Applies T049

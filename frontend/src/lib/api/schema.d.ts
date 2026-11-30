@@ -945,9 +945,9 @@ export interface components {
          * @description Wire board detail: the board plus its nested unpaginated `columns[]`
          *     (sort-key order). Carries no `description`/`content` keys (boards have
          *     neither column); timestamps render as UTC ISO-8601 strings (same fixed
-         *     shape as projects — `NaiveDateTime` has no utoipa `ToSchema` impl with
-         *     the `chrono` feature off, so the store formats once here instead of
-         *     leaking the representation into every handler).
+         *     shape as projects — `PrimitiveDateTime` has no utoipa `ToSchema` impl,
+         *     so the store formats once here instead of leaking the representation
+         *     into every handler).
          */
         BoardDetailResponse: {
             /** @description Background hex color. */
@@ -978,9 +978,9 @@ export interface components {
          * @description Wire board list item: the flat board shape (mirrors the Nest
          *     `findAll`/`findArchived` mapping — no nested `columns[]`, no
          *     `description`/`content` keys). Timestamps render as UTC ISO-8601 strings
-         *     (same fixed shape as detail — `NaiveDateTime` has no utoipa `ToSchema`
-         *     impl with the `chrono` feature off, so the store formats once instead of
-         *     leaking the representation into every handler).
+         *     (same fixed shape as detail — `PrimitiveDateTime` has no utoipa
+         *     `ToSchema` impl, so the store formats once instead of leaking the
+         *     representation into every handler).
          */
         BoardListResponse: {
             /** @description Background hex color. */
@@ -1402,9 +1402,9 @@ export interface components {
          */
         LabelId: number;
         /**
-         * @description Wire label item: timestamps render as UTC ISO-8601 strings (`NaiveDateTime`
-         *     has no utoipa `ToSchema` impl with the `chrono` feature off, so the store
-         *     formats once here instead of leaking the representation into handlers).
+         * @description Wire label item: timestamps render as UTC ISO-8601 strings
+         *     (`PrimitiveDateTime` has no utoipa `ToSchema` impl, so the store formats
+         *     once here instead of leaking the representation into handlers).
          */
         LabelResponse: {
             /** @description Label color (one of the 6 enum values). */
@@ -1827,9 +1827,9 @@ export interface components {
         /**
          * @description Wire project item: `board_count` is real (single `LEFT JOIN ... GROUP BY`
          *     aggregation — the old Nest `boardCount: 0` stub is dropped) and
-         *     timestamps render as UTC ISO-8601 strings (`NaiveDateTime` has no utoipa
-         *     `ToSchema` impl with the `chrono` feature off, so the store formats once
-         *     here instead of leaking the representation into every handler).
+         *     timestamps render as UTC ISO-8601 strings (`PrimitiveDateTime` has no
+         *     utoipa `ToSchema` impl, so the store formats once here instead of leaking
+         *     the representation into every handler).
          */
         ProjectResponse: {
             /**
@@ -1891,9 +1891,9 @@ export interface components {
             name: string;
         };
         /**
-         * @description Wire tag item: timestamps render as UTC ISO-8601 strings (`NaiveDateTime`
-         *     has no utoipa `ToSchema` impl with the `chrono` feature off, so the store
-         *     formats once here instead of leaking the representation into handlers).
+         * @description Wire tag item: timestamps render as UTC ISO-8601 strings
+         *     (`PrimitiveDateTime` has no utoipa `ToSchema` impl, so the store formats
+         *     once here instead of leaking the representation into handlers).
          *     Tags carry `created_at` ONLY — no `updated_at` by design (see
          *     `30-db-schema.md`; tags are rename-light).
          */

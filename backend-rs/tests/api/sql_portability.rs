@@ -24,9 +24,9 @@ async fn session_upsert_round_trips(pool: MySqlPool) {
     )
     .bind("port-1")
     .bind(b"first".to_vec())
-    .bind(chrono::Utc::now().naive_utc())
+    .bind(time::OffsetDateTime::now_utc())
     .bind(b"first".to_vec())
-    .bind(chrono::Utc::now().naive_utc())
+    .bind(time::OffsetDateTime::now_utc())
     .execute(&pool)
     .await
     .expect("portable upsert parses on this server (insert)");
@@ -38,9 +38,9 @@ async fn session_upsert_round_trips(pool: MySqlPool) {
     )
     .bind("port-1")
     .bind(b"second".to_vec())
-    .bind(chrono::Utc::now().naive_utc())
+    .bind(time::OffsetDateTime::now_utc())
     .bind(b"second".to_vec())
-    .bind(chrono::Utc::now().naive_utc())
+    .bind(time::OffsetDateTime::now_utc())
     .execute(&pool)
     .await
     .expect("portable upsert parses on this server (update)");
@@ -178,4 +178,39 @@ async fn check_constraint_rejects_bad_value(pool: MySqlPool) {
         result.is_err(),
         "a bad label color must be rejected on this server"
     );
+}
+
+/// The UTC invariant is enforced in CODE: a pool built through the production
+/// connect-options helper must report `+00:00` on every concurrently acquired
+/// connection, not just on one arbitrary `fetch_one`. This test deliberately
+/// bypasses `#[sqlx::test]` (whose per-test pools do not go through app config).
+#[tokio::test]
+async fn app_connect_options_pin_utc_on_every_pooled_connection() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required for this suite");
+    let options = backend_rs::config::pin_mysql_utc(
+        url.parse::<sqlx::mysql::MySqlConnectOptions>()
+            .expect("DATABASE_URL must parse"),
+    );
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(4)
+        .min_connections(4)
+        .connect_with(options)
+        .await
+        .expect("connect with the app's UTC-pinned options");
+
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let pool = pool.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut conn = pool.acquire().await.expect("acquire");
+            let tz: String = sqlx::query_scalar("SELECT @@session.time_zone")
+                .fetch_one(&mut *conn)
+                .await
+                .expect("sample session time zone");
+            tz
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.expect("join"), "+00:00");
+    }
 }

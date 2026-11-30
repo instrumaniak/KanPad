@@ -92,22 +92,19 @@ async fn cards_filters_validation_and_semantics(pool: MySqlPool) {
     let lf_id = lf["data"]["id"].as_i64().unwrap();
 
     // Seed cards with SQL for deterministic setup.
-    let now = chrono::Utc::now().naive_utc();
+    let now = time::OffsetDateTime::now_utc();
     let today_date = now.date();
-    let today = today_date.and_hms_opt(12, 0, 0).unwrap();
-    let overdue = (today_date - chrono::Days::new(2))
-        .and_hms_opt(12, 0, 0)
-        .unwrap();
-    let next_week = (today_date + chrono::Days::new(3))
-        .and_hms_opt(12, 0, 0)
-        .unwrap(); // within 7-day window
+    let noon = time::Time::from_hms(12, 0, 0).unwrap();
+    let today = today_date.with_time(noon);
+    let overdue = (today_date - time::Duration::days(2)).with_time(noon);
+    let next_week = (today_date + time::Duration::days(3)).with_time(noon); // within 7-day window
 
     async fn insert_card(
         pool: &MySqlPool,
         title: &str,
         col: i64,
         key: &str,
-        due: Option<chrono::NaiveDateTime>,
+        due: Option<time::PrimitiveDateTime>,
     ) -> i64 {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query(

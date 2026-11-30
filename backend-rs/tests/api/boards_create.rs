@@ -98,14 +98,17 @@ async fn boards_create_and_detail_full_flow(pool: MySqlPool) {
     );
     assert_eq!(created["data"]["is_archived"], false);
     assert_eq!(created["data"]["view_mode"], "board");
-    assert!(
-        created["data"]["created_at"].is_string(),
-        "timestamps: {created}"
-    );
-    assert!(
-        created["data"]["updated_at"].is_string(),
-        "timestamps: {created}"
-    );
+    // Endpoint-level wire-shape pin (T045): the frozen
+    // `YYYY-MM-DDTHH:MM:SS.ffffffZ` shape is asserted through JSON, not only
+    // in `format_timestamp`'s unit test.
+    for field in ["created_at", "updated_at"] {
+        let stamp = created["data"][field].as_str().expect("timestamp string");
+        assert_eq!(stamp.len(), 27, "fixed-width wire shape: {stamp}");
+        assert_eq!(&stamp[10..11], "T", "literal T separator: {stamp}");
+        assert_eq!(&stamp[19..20], ".", "fraction separator: {stamp}");
+        assert!(stamp[20..26].bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(&stamp[26..], "Z", "trailing Z: {stamp}");
+    }
     let columns = created["data"]["columns"]
         .as_array()
         .expect("create nests columns");

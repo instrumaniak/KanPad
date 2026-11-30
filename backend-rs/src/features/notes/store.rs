@@ -23,9 +23,9 @@
 //! wrapped in `%…%`) and ride `push_bind` only — user text is never `push`ed —
 //! with an explicit `ESCAPE` clause.
 //!
-//! `query!` `DATETIME` selects need NO type override: with the in-tree
-//! session store (T65) the `sqlx` `time` feature is no longer enabled, so
-//! `query!` maps a bare `DATETIME` to `chrono::NaiveDateTime` natively.
+//! `query!` `DATETIME` selects need NO type override: after T045 there is
+//! exactly one datetime crate (`time`) enabled for sqlx, so `query!` maps a
+//! bare `DATETIME` to `time::PrimitiveDateTime` natively.
 //! Nullable
 //! selects override with the INNER type (sqlx wraps nullable columns in
 //! `Option` itself). `COUNT(DISTINCT …)` decodes as `i64` (`LONGLONG`).
@@ -33,8 +33,8 @@
 //! One query per fetch fn (an executor value moves, so multi-select flows
 //! live in the caller, which orchestrates pool/tx borrows).
 
-use chrono::NaiveDateTime;
 use sqlx::{MySql, MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::{BoardId, CardId, NoteId, ProjectId, TagId, UserId},
@@ -63,9 +63,9 @@ pub struct NoteRow {
     /// `notes.user_id`.
     pub user_id: UserId,
     /// `notes.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `notes.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// At-most-one-FK rule (pure, single owner for create + update): more than one
@@ -419,9 +419,9 @@ where
     builder.push(" OFFSET ");
     builder.push_bind(offset);
     // `QueryBuilder` (not `query!`): ids + filter bind dynamically. `DATETIME`
-    // decodes straight into `chrono` here (the `time`-crate mapping quirk only
-    // affects the `query!` macros).
-    let rows: Vec<(i32, NaiveDateTime)> = builder
+    // decodes straight into `PrimitiveDateTime` here (no macro type
+    // ambiguity remains after the datetime-crate swap).
+    let rows: Vec<(i32, PrimitiveDateTime)> = builder
         .build_query_as()
         .fetch_all(ex)
         .await
@@ -445,9 +445,9 @@ pub struct NotePageRow {
     /// `notes.user_id`.
     user_id: i32,
     /// `notes.created_at`.
-    created_at: NaiveDateTime,
+    created_at: PrimitiveDateTime,
     /// `notes.updated_at`.
-    updated_at: NaiveDateTime,
+    updated_at: PrimitiveDateTime,
 }
 
 /// Second list step: TEXT-free summaries for the enriched ids (explicit column

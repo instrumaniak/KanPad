@@ -16,17 +16,17 @@
 //! appends via a serialized `ORDER BY sort_key DESC LIMIT 1 FOR UPDATE`
 //! read + `key_between`; an explicit `position` clamps to `[0, N]` and takes
 //! the between-neighbours key (it no longer writes verbatim duplicates).
-//! `query!` `DATETIME` selects need NO type override: with the in-tree
-//! session store (T65) the `sqlx` `time` feature is no longer enabled, so
-//! `query!` maps a bare `DATETIME` to `chrono::NaiveDateTime` natively;
+//! `query!` `DATETIME` selects need NO type override: after T045 there is
+//! exactly one datetime crate (`time`) enabled for sqlx, so `query!` maps a
+//! bare `DATETIME` to `time::PrimitiveDateTime` natively;
 //! `tinyint` decodes as `i8` (compare
 //! `!= 0` in Rust).
 //!
 //! One query per fetch fn (an executor value moves, so multi-select flows
 //! live in the caller, which orchestrates pool/tx borrows).
 
-use chrono::NaiveDateTime;
 use sqlx::{MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::{CardId, ChecklistId, ChecklistItemId},
@@ -47,9 +47,9 @@ pub struct ChecklistRow {
     /// `checklists.card_id`.
     pub card_id: CardId,
     /// `checklists.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `checklists.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// One `checklist_items` row for a checklist body. `position` is COMPUTED
@@ -67,9 +67,9 @@ pub struct ChecklistItemRow {
     /// Wire position (0-based, computed).
     pub position: i32,
     /// `checklist_items.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `checklist_items.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Fetch one owned checklist (deep join proves ownership: foreign/missing id

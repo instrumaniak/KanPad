@@ -33,20 +33,20 @@
 //! database *by construction*: there is no name to get wrong, and no
 //! identifier rule to validate at boot.
 //!
-//! # The `time` → `chrono` conversion
+//! # The expiry conversion
 //!
-//! `tower-sessions` speaks `time::OffsetDateTime`; the `expiry_date` column
-//! is a MySQL `TIMESTAMP(6)`. The previous store bound the `time` type
-//! directly, which is the **only** reason the `sqlx` `time` feature was
-//! enabled in this crate — and with both `time` and `chrono` enabled, sqlx
-//! prefers `time` for `DATETIME`, which is why eight feature store files
-//! carried an `AS "col: chrono::NaiveDateTime"` override on every datetime
-//! column. Dropping this store turns `sqlx/time` **off**, sqlx infers
-//! `chrono::NaiveDateTime` natively, and those overrides are gone. The one
-//! conversion this module owns is therefore
-//! [`OffsetDateTime`] → [`chrono::NaiveDateTime`] at **microsecond**
-//! precision — the precision of the column, and the precision the previous
-//! store's encoding also truncated to.
+//! `tower-sessions` speaks [`OffsetDateTime`]; the `expiry_date` column is a
+//! MySQL `TIMESTAMP(6)`. sqlx encodes `OffsetDateTime` natively (UTC wall
+//! clock, microseconds), so the store binds it directly — no conversion
+//! bridge and no `AS "col: …"` override on this table. The one conversion
+//! this module owns is [`checked_expiry`]: floor the instant to the column's
+//! microsecond precision and reject values outside the MySQL `TIMESTAMP`
+//! range with a typed [`Error::Backend`].
+//!
+//! The range predicate is **MySQL-family only** (the 2038 limit does not
+//! apply to Postgres `TIMESTAMPTZ` or to SQLite). T052 relocates it into
+//! `session_store/mysql.rs` when the store is split per backend; it is kept
+//! here for now so T045 stays a single-backend, no-migration change.
 
 use async_trait::async_trait;
 use sqlx::{MySqlConnection, MySqlPool};
@@ -117,7 +117,7 @@ impl MySqlSessionStore {
         // still reads.
         let payload =
             rmp_serde::to_vec(record).map_err(|error| Error::Encode(error.to_string()))?;
-        let expiry_date = to_naive_utc(record.expiry_date)?;
+        let expiry_date = checked_expiry(record.expiry_date)?;
         // Portable upsert. The 8.0.19+ row alias (`... VALUES (...) AS new ...
         // new.col`) does NOT parse on MariaDB 10.6 (production), and MySQL
         // deprecates `VALUES(col)` since 8.0.20 — so re-bind the post-insert
@@ -179,7 +179,7 @@ impl SessionStore for MySqlSessionStore {
         let row = sqlx::query!(
             "SELECT `data` FROM `sessions` WHERE `id` = ? AND `expiry_date` > ?",
             session_id.to_string(),
-            chrono::Utc::now().naive_utc(),
+            OffsetDateTime::now_utc(),
         )
         .fetch_optional(&self.pool)
         .await
@@ -233,29 +233,53 @@ fn backend_error(error: sqlx::Error) -> Error {
     Error::Backend(error.to_string())
 }
 
-/// `OffsetDateTime` → `chrono::NaiveDateTime` (UTC), at **microsecond**
-/// precision.
+/// Floor a session expiry to `TIMESTAMP(6)` microseconds and reject values
+/// the MySQL family cannot store.
 ///
-/// `TIMESTAMP(6)` stores microseconds, and the previous store's encoding
-/// truncated to the same precision — so this conversion is value-preserving
-/// with respect to what is on disk. `OffsetDateTime` is always UTC here
-/// (`tower-sessions` builds it with `OffsetDateTime::now_utc()`), so the
-/// naive value is the UTC wall clock.
-fn to_naive_utc(value: OffsetDateTime) -> Result<chrono::NaiveDateTime> {
+/// The old helper's "outside the range of a MySQL TIMESTAMP" error was
+/// effectively unreachable (it used `from_timestamp_micros`, whose range is
+/// ~±262k years). This one states the real predicate explicitly, in Unix
+/// nanoseconds: `1970-01-01 00:00:01` … `2038-01-19 03:14:07.499999` UTC.
+/// The upper fraction is the conservative value from the MySQL 8.4 docs
+/// (Connector/J uses `.999999`); pinning one value avoids a silent boundary
+/// difference between engines.
+///
+/// **MySQL-family only.** Postgres `TIMESTAMPTZ` and SQLite have no such
+/// limit — T052 moves this predicate to `session_store/mysql.rs` rather than
+/// imposing the 2038 bound on all four targets.
+///
+/// The floor formula is the ORIGINAL one: `unix_timestamp() * 1_000_000 +
+/// nanosecond() / 1000`. Dividing `unix_timestamp_nanos()` by 1000 would
+/// truncate **toward zero**, making pre-1970 expiries one microsecond late.
+fn checked_expiry(value: OffsetDateTime) -> Result<OffsetDateTime> {
+    /// `1970-01-01T00:00:01Z` in Unix nanoseconds.
+    const MYSQL_TIMESTAMP_MIN_NANOS: i128 = 1_000_000_000;
+    /// `2038-01-19T03:14:07.499999Z` in Unix nanoseconds (conservative docs bound).
+    const MYSQL_TIMESTAMP_MAX_NANOS: i128 = 2_147_483_647_000_000_000 + 499_999_000;
+
+    let nanos = value.unix_timestamp_nanos();
+    if !(MYSQL_TIMESTAMP_MIN_NANOS..=MYSQL_TIMESTAMP_MAX_NANOS).contains(&nanos) {
+        return Err(Error::Backend(format!(
+            "session expiry {value:?} is outside the range of a MySQL TIMESTAMP"
+        )));
+    }
+    Ok(floor_to_micros(value))
+}
+
+/// Floor an instant to microsecond precision (the `TIMESTAMP(6)` column's
+/// precision). Kept separate from the range predicate so the original floor
+/// formula — and its pre-epoch correctness — is directly testable.
+fn floor_to_micros(value: OffsetDateTime) -> OffsetDateTime {
     let micros = value.unix_timestamp() * 1_000_000 + i64::from(value.nanosecond() / 1_000);
-    chrono::DateTime::from_timestamp_micros(micros)
-        .map(|stamp| stamp.naive_utc())
-        .ok_or_else(|| {
-            Error::Backend(format!(
-                "session expiry {value:?} is outside the range of a MySQL TIMESTAMP"
-            ))
-        })
+    // Reconstruction cannot fail (a floored instant stays within the input's
+    // own range) and no `unwrap`/`expect` outside tests is permitted; fall
+    // back to the original instant defensively.
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000).unwrap_or(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use sqlx::MySqlPool;
     use std::collections::HashMap;
 
@@ -274,31 +298,101 @@ mod tests {
         OffsetDateTime::now_utc() + time::Duration::hours(1)
     }
 
-    /// The expiry conversion keeps the instant, at microsecond precision.
+    /// In-range instants keep their instant, at microsecond precision.
     #[test]
-    fn expiry_conversion_keeps_the_instant() {
+    fn checked_expiry_keeps_the_instant() {
         let value = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("valid timestamp");
-        let converted = to_naive_utc(value).expect("in range");
-        assert_eq!(
-            converted.and_utc(),
-            chrono::Utc
-                .timestamp_opt(1_700_000_000, 0)
-                .single()
-                .expect("valid instant")
-        );
+        let converted = checked_expiry(value).expect("in range");
+        assert_eq!(converted.unix_timestamp(), 1_700_000_000);
+        assert_eq!(converted.nanosecond(), 0);
     }
 
     /// Sub-microsecond precision is truncated, not rounded — the same
     /// truncation the previous store's encoding performed.
     #[test]
-    fn expiry_conversion_truncates_to_microseconds() {
+    fn checked_expiry_truncates_to_microseconds() {
         let value = OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_123_456_789)
             .expect("valid timestamp");
-        let converted = to_naive_utc(value).expect("in range");
+        let converted = checked_expiry(value).expect("in range");
         assert_eq!(
-            converted.and_utc().timestamp_subsec_micros(),
+            converted.nanosecond() / 1_000,
             123_456,
             "nanos are truncated to micros, not rounded"
+        );
+    }
+
+    /// The floor formula is the one that preserves microsecond precision for
+    /// every instant (it adds the sub-second field, never divides a negative
+    /// Unix timestamp toward zero). MySQL's lower bound rejects pre-1970
+    /// instants at the store boundary, so the formula is tested directly.
+    #[test]
+    fn floor_to_micros_preserves_subsecond_precision() {
+        let value =
+            OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_123_456_789).expect("valid");
+        assert_eq!(
+            floor_to_micros(value).unix_timestamp_nanos(),
+            1_700_000_000_123_456_000
+        );
+    }
+
+    /// The explicit MySQL `TIMESTAMP(6)` range is enforced on both edges;
+    /// the old `from_timestamp_micros`-based guard never did this.
+    #[test]
+    fn checked_expiry_rejects_out_of_range_instants() {
+        for invalid in [
+            OffsetDateTime::from_unix_timestamp(0).expect("valid"), // before 00:00:01
+            OffsetDateTime::from_unix_timestamp(2_147_483_648).expect("valid"), // after 2038-01-19 03:14:07
+            OffsetDateTime::from_unix_timestamp_nanos(2_147_483_647_500_000_000).expect("valid"), // just past the conservative .499999 upper fraction
+        ] {
+            assert!(
+                matches!(checked_expiry(invalid), Err(Error::Backend(_))),
+                "out-of-range expiry must produce a typed backend error: {invalid:?}"
+            );
+        }
+        // Just-in-range boundaries are accepted.
+        for valid in [
+            OffsetDateTime::from_unix_timestamp(1).expect("valid"),
+            OffsetDateTime::from_unix_timestamp_nanos(2_147_483_647_499_999_000).expect("valid"),
+        ] {
+            assert!(
+                checked_expiry(valid).is_ok(),
+                "in-range expiry must be accepted: {valid:?}"
+            );
+        }
+    }
+
+    /// DB-level persistence check: the column stores micros (truncated), while
+    /// the MessagePack blob retains the original nanoseconds. `load()` decodes
+    /// the blob, so the round-trip test alone cannot prove column truncation.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn expiry_is_truncated_in_the_column_not_in_the_blob(pool: MySqlPool) {
+        let store = MySqlSessionStore::new(pool.clone());
+        // An hour in the FUTURE: `load()` filters expired rows in SQL, so a
+        // 2023 fixture would be skipped before the blob could be inspected.
+        let nanos = i128::from(OffsetDateTime::now_utc().unix_timestamp() + 3_600) * 1_000_000_000
+            + 123_456_789;
+        let expiry = OffsetDateTime::from_unix_timestamp_nanos(nanos).expect("valid");
+        let mut record = record_expiring_at(expiry);
+        store.create(&mut record).await.expect("create");
+
+        // `expiry_date` is a MySQL TIMESTAMP; sqlx decodes it to an
+        // `OffsetDateTime` (UTC), NOT a `PrimitiveDateTime` (DATETIME).
+        let stored: OffsetDateTime =
+            sqlx::query_scalar("SELECT `expiry_date` FROM `sessions` WHERE `id` = ?")
+                .bind(record.id.to_string())
+                .fetch_one(&pool)
+                .await
+                .expect("row");
+        assert_eq!(
+            stored.nanosecond() / 1_000,
+            123_456,
+            "the column must hold truncated microseconds"
+        );
+        let loaded = store.load(&record.id).await.expect("load").expect("there");
+        assert_eq!(
+            loaded.expiry_date.unix_timestamp_nanos(),
+            nanos,
+            "the blob keeps the original instant"
         );
     }
 

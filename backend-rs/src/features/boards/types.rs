@@ -183,9 +183,9 @@ pub struct ProjectRef {
 /// Wire board detail: the board plus its nested unpaginated `columns[]`
 /// (sort-key order). Carries no `description`/`content` keys (boards have
 /// neither column); timestamps render as UTC ISO-8601 strings (same fixed
-/// shape as projects — `NaiveDateTime` has no utoipa `ToSchema` impl with
-/// the `chrono` feature off, so the store formats once here instead of
-/// leaking the representation into every handler).
+/// shape as projects — `PrimitiveDateTime` has no utoipa `ToSchema` impl,
+/// so the store formats once here instead of leaking the representation
+/// into every handler).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BoardDetailResponse {
     /// `boards.id` (`INT` ↔ `i32` newtype).
@@ -221,9 +221,9 @@ pub struct BoardDetailBody {
 /// Wire board list item: the flat board shape (mirrors the Nest
 /// `findAll`/`findArchived` mapping — no nested `columns[]`, no
 /// `description`/`content` keys). Timestamps render as UTC ISO-8601 strings
-/// (same fixed shape as detail — `NaiveDateTime` has no utoipa `ToSchema`
-/// impl with the `chrono` feature off, so the store formats once instead of
-/// leaking the representation into every handler).
+/// (same fixed shape as detail — `PrimitiveDateTime` has no utoipa
+/// `ToSchema` impl, so the store formats once instead of leaking the
+/// representation into every handler).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BoardListResponse {
     /// `boards.id` (`INT` ↔ `i32` newtype).
@@ -255,11 +255,10 @@ mod tests {
 
     #[test]
     fn timestamp_renders_fixed_shape_utc() {
-        let parsed = chrono::NaiveDateTime::parse_from_str(
-            "2026-10-11 12:34:56.123456",
-            "%Y-%m-%d %H:%M:%S%.f",
-        )
-        .expect("fixture datetime parses");
+        let parsed = time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(2026, time::Month::October, 11).expect("date"),
+            time::Time::from_hms_micro(12, 34, 56, 123_456).expect("time"),
+        );
         assert_eq!(format_timestamp(&parsed), "2026-10-11T12:34:56.123456Z");
     }
 

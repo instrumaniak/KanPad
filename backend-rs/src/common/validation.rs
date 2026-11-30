@@ -256,20 +256,17 @@ pub fn validate_optional_note_type(value: &Option<String>, context: &()) -> gard
 
 /// Card `due_date`: ISO-8601 valid-date-or-null. Accepts RFC 3339 datetimes
 /// (e.g. `2026-01-01T00:00:00.000Z`, offsets) and calendar dates
-/// (`YYYY-MM-DD`); explicit null arrives as `None`. `chrono` parsing rejects
-/// impossible dates (`2026-02-30`) that JS `new Date()` also rejects — the
+/// (`YYYY-MM-DD`); explicit null arrives as `None`. Impossible dates
+/// (`2026-02-30`) are rejected, as JS `new Date()` also rejects — the
 /// pinned-ISO-8601 delta is recorded in `CONTRACT-CHANGES.md` by T52.
+///
+/// Validation and the card handlers share [`crate::common::time::parse_due_date`],
+/// so they cannot drift apart on accepted syntax.
 pub fn validate_due_date(value: &Option<String>, _context: &()) -> garde::Result {
     let Some(raw) = value else {
         return Ok(());
     };
-    if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
-        return Ok(());
-    }
-    if chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() {
-        return Ok(());
-    }
-    if chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").is_ok() {
+    if crate::common::time::parse_due_date(raw).is_some() {
         return Ok(());
     }
     Err(garde::Error::new(
@@ -394,6 +391,138 @@ mod tests {
                 validate_due_date(&Some(date.to_string()), &()).is_err(),
                 "{date:?}"
             );
+        }
+    }
+
+    /// The T045 parsing characterization table: `input → accept/reject →
+    /// normalized UTC-naive value`. The rows were captured as a green-before
+    /// oracle against the previous parser (temporary printing test, removed),
+    /// then re-based onto `time`. Rows whose new outcome differs are the
+    /// deliberate deltas recorded in `CONTRACT-CHANGES.md` §13; both the
+    /// validator and the card-handler parser must agree on every row.
+    #[test]
+    fn due_date_characterization_table() {
+        fn normalized(value: time::PrimitiveDateTime) -> String {
+            let date = value.date();
+            let clock = value.time();
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:09}",
+                date.year(),
+                date.month() as u8,
+                date.day(),
+                clock.hour(),
+                clock.minute(),
+                clock.second(),
+                clock.nanosecond()
+            )
+        }
+        let long = format!("2026-10-11T12:34:56.{}Z", "1".repeat(40));
+        let long_naive = long.trim_end_matches('Z').to_string();
+        let rows: &[(&str, bool, &str)] = &[
+            (
+                "2026-10-11T12:34:56Z",
+                true,
+                "2026-10-11 12:34:56.000000000",
+            ),
+            (
+                "2026-10-11T12:34:56+00:00",
+                true,
+                "2026-10-11 12:34:56.000000000",
+            ),
+            (
+                "2026-10-11T12:34:56-00:00",
+                true,
+                "2026-10-11 12:34:56.000000000",
+            ),
+            (
+                "2026-10-11T12:34:56+02:00",
+                true,
+                "2026-10-11 10:34:56.000000000",
+            ),
+            (
+                "2026-10-11T12:34:56-05:00",
+                true,
+                "2026-10-11 17:34:56.000000000",
+            ),
+            (
+                "2026-10-11t12:34:56z",
+                true,
+                "2026-10-11 12:34:56.000000000",
+            ),
+            (
+                "2026-10-11 12:34:56Z",
+                true,
+                "2026-10-11 12:34:56.000000000",
+            ),
+            // Arbitrary separator bytes: `Rfc3339` would skip them; the guard rejects.
+            ("2026-10-11x12:34:56Z", false, ""),
+            ("2026-10-11_12:34:56Z", false, ""),
+            ("2026-10-11-12:34:56Z", false, ""),
+            // U+2212 minus and variable-width numeric fields: previous parser accepted, now rejected.
+            ("2026-10-11T12:34:56\u{2212}05:00", false, ""),
+            ("2026-1-1T0:0:0", false, ""),
+            ("2026-1-1T0:0:0Z", false, ""),
+            ("2026-10-11", true, "2026-10-11 00:00:00.000000000"),
+            ("2026-10-11T12:34:56", true, "2026-10-11 12:34:56.000000000"),
+            (
+                "2026-10-11T12:34:56.5",
+                true,
+                "2026-10-11 12:34:56.500000000",
+            ),
+            (
+                "2026-10-11T12:34:56.123456",
+                true,
+                "2026-10-11 12:34:56.123456000",
+            ),
+            (
+                "2026-10-11T12:34:56.123456789",
+                true,
+                "2026-10-11 12:34:56.123456789",
+            ),
+            // `time`'s RFC 3339 parser accepts a 40-digit fraction (discarding
+            // past the 9th digit), while its `[subsecond]` format item for the
+            // naive shape caps at 32 digits and rejects the same digits.
+            (long.as_str(), true, "2026-10-11 12:34:56.111111111"),
+            (long_naive.as_str(), false, ""),
+            ("2026-10-11T24:00:00", false, ""),
+            ("2026-10-11T24:00:00Z", false, ""),
+            // Leap second only at a valid stand-in; `:60` at arbitrary times is rejected.
+            (
+                "2026-12-31T23:59:60Z",
+                true,
+                "2026-12-31 23:59:59.999999999",
+            ),
+            ("2026-10-11T12:34:60Z", false, ""),
+            ("", false, ""),
+            ("not-a-date", false, ""),
+            (" 2026-10-11T12:34:56Z", false, ""),
+            ("2026-10-11T12:34:56Z ", false, ""),
+            ("2026-10-11T12:34:56Zjunk", false, ""),
+            ("2026-10-11T12:34:56.1.2Z", false, ""),
+            ("2026-02-30", false, ""),
+            ("2026-13-01", false, ""),
+            (
+                "1960-01-01T00:00:00Z",
+                true,
+                "1960-01-01 00:00:00.000000000",
+            ),
+            ("10000-01-01T00:00:00Z", false, ""),
+            // A parseable local wall clock whose UTC normalization leaves
+            // `time`'s supported Date range — reject, never panic.
+            ("9999-12-31T23:30:00-05:00", false, ""),
+        ];
+        for (raw, accepted, expected) in rows {
+            let valid = validate_due_date(&Some((*raw).to_string()), &()).is_ok();
+            let parsed = crate::common::time::parse_due_date(raw);
+            assert_eq!(valid, *accepted, "validate mismatch for {raw:?}");
+            assert_eq!(parsed.is_some(), *accepted, "parse mismatch for {raw:?}");
+            if *accepted {
+                assert_eq!(
+                    normalized(parsed.expect("accepted")),
+                    *expected,
+                    "normalized value mismatch for {raw:?}"
+                );
+            }
         }
     }
 

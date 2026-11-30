@@ -253,8 +253,11 @@ These decisions are made here so the implementer does not guess:
    **Cross-backend adapter (handoff to T052):** define one backend-neutral
    helper alongside `format_timestamp` — either
    `format_offset_timestamp(&OffsetDateTime)` or a
-   `to_utc_naive(&OffsetDateTime) -> PrimitiveDateTime` conversion used at the
-   store boundary. T052's Postgres `TIMESTAMPTZ` columns decode to
+   `to_utc_naive(&OffsetDateTime) -> Option<PrimitiveDateTime>` conversion used
+   at the store boundary. **Use `checked_to_offset`, not `to_offset`:** the
+   latter PANICS when the UTC wall clock leaves `time`'s `Date` range (a
+   user-supplied `9999-12-31T23:30:00-05:00` reaches it from a request), so the
+   checked form turns it into a validation failure. T052's Postgres `TIMESTAMPTZ` columns decode to
    `OffsetDateTime`, and existing call sites such as
    `.as_ref().map(format_timestamp)` (`cards/store.rs:635`) are exact-type-
    sensitive; without an adapter here, ~50 call sites would be edited twice.
@@ -510,8 +513,9 @@ export CARGO_TARGET_DIR=/mnt/mint/home/raziur/CodeLab/Personal/AITestLab/.cargo-
       `2026-10-11T12:34:56.123456Z`, including in `boards/types.rs:263` and
       `projects/types.rs:139`, plus an endpoint-level JSON assertion. The
       backend-neutral `to_utc_naive`/`format_offset_timestamp` adapter exists
-      and has a unit test proving an `OffsetDateTime` with a non-UTC offset
-      formats to the same `...Z` wire shape.
+      (checked, returning `Option`), has a unit test proving an `OffsetDateTime`
+      with a non-UTC offset formats to the same `...Z` wire shape, and proves
+      that an out-of-UTC-range value is rejected instead of panicking.
 - [ ] `openapi.json` and `schema.d.ts` regenerated; `git diff` shows only
       description/comment text, no schema/type/field changes;
       `npm run gen:api -- --check` and `export-openapi` diff are empty after

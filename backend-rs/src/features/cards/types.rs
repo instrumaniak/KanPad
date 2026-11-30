@@ -213,15 +213,10 @@ pub use crate::common::time::format_timestamp;
 /// [`validate_due_date`]: RFC 3339 datetimes (offset → UTC), calendar dates
 /// (`YYYY-MM-DD` = midnight UTC), and naive `YYYY-MM-DDTHH:MM:SS[.f]`.
 /// Returns `None` only for inputs validation already rejects.
-pub fn parse_due_date(raw: &str) -> Option<chrono::NaiveDateTime> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Some(dt.with_timezone(&chrono::Utc).naive_utc());
-    }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-        return date.and_hms_opt(0, 0, 0);
-    }
-    chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok()
-}
+///
+/// The implementation lives in [`crate::common::time::parse_due_date`] so the
+/// validator and the handlers share one syntax definition.
+pub use crate::common::time::parse_due_date;
 
 /// Allowed `?sort=` keys for `GET /api/v1/boards/{boardId}/cards`.
 pub const BOARD_CARD_SORTS: [&str; 4] = ["created_at", "updated_at", "due_date", "title"];
@@ -740,5 +735,51 @@ where
             value.validate().map_err(crate::error::AppError::from)?;
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The handler parser and the DTO validator share one syntax definition:
+    /// every accepted shape must pass both, every rejected shape must fail both.
+    #[test]
+    fn parse_due_date_agrees_with_validation() {
+        for accepted in [
+            "2026-10-11T12:34:56Z",
+            "2026-10-11T14:34:56+02:00",
+            "2026-10-11",
+            "2026-10-11T12:34:56.123456",
+        ] {
+            assert!(
+                parse_due_date(accepted).is_some(),
+                "accepted shape must parse: {accepted}"
+            );
+            assert!(
+                validate_due_date(&Some(accepted.to_string()), &()).is_ok(),
+                "accepted shape must validate: {accepted}"
+            );
+        }
+        for rejected in ["2026-10-11x12:34:56Z", "2026-1-1T0:0:0", "24:00", ""] {
+            assert!(
+                parse_due_date(rejected).is_none(),
+                "rejected shape must not parse: {rejected:?}"
+            );
+            assert!(
+                validate_due_date(&Some(rejected.to_string()), &()).is_err(),
+                "rejected shape must not validate: {rejected:?}"
+            );
+        }
+    }
+
+    /// RFC 3339 offsets are normalized to UTC wall clock; six-plus fractional
+    /// digits survive the parser and are truncated only by sqlx's encoder.
+    #[test]
+    fn parse_due_date_normalizes_offset_and_preserves_nanos() {
+        let parsed = parse_due_date("2026-10-11T14:34:56.123456789+02:00").expect("parses");
+        assert_eq!(parsed.date().to_string(), "2026-10-11");
+        assert_eq!(parsed.time().hour(), 12);
+        assert_eq!(parsed.time().nanosecond(), 123_456_789);
     }
 }

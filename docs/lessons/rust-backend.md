@@ -107,3 +107,46 @@ Source: extracted from root `AGENTS.md` (2026-11-10).
   `--test-threads=1`, separate `cargo test --lib` vs `--test api`, **clean scratch DBs + tmpfs throwaway container**;
   don't hand-edit `_sqlx_test_databases`. Distinct from the app-level `cards_move` deadlock (recorded in
   `SHOW ENGINE INNODB STATUS`) which `common::tx_retry` recovers from.
+
+## 2026-11-30 — chrono → time migration (T045)
+- **Tag:** rust-backend, supply-chain, datetime, sqlx, ci-quality
+- RUSTSEC-2026-0543 (`chrono` unmaintained, all versions) arrived out-of-band
+  and red-lighted main, dev and two dependabot PRs at once. A green-yesterday
+  CI is not evidence of a green-today one; task-bound ignores are holes, and
+  deleting one must be followed by a green advisory run **without** it.
+- `format_timestamp` was the single wire choke point, so the frozen
+  `YYYY-MM-DDTHH:MM:SS.ffffffZ` shape survived the crate swap. But ToSchema
+  doc comments leaked the crate name into `openapi.json` / `schema.d.ts` —
+  "generated files byte-identical" was never compatible with "zero chrono in
+  comments". Pin field **shape** in a test (`openapi_snapshot.rs`); a
+  "regenerate twice, diff empty" gate cannot catch a wrong-but-consistent
+  regeneration.
+- A committed `.sqlx/` cache must be **clean**-regenerated (delete all
+  descriptors first). Changing an `AS "col: …"` override changes the query
+  text hence the SHA-256 filename; stale descriptors otherwise survive.
+  Exact overrides emit `try_get_unchecked`, so a wrong type is a decode
+  error at runtime, not a compile error.
+- Version floors matter: plain `"0.3"` for `time` reintroduces
+  RUSTSEC-2026-0009; pin `>=0.3.55,<0.4` (also keeps the
+  `PrimitiveDateTime` alias, renamed in 0.3.54). cargo-deny 0.22 changed
+  `unmaintained`'s default to `workspace`, so scope settings must be explicit.
+- A fresh advisory (RUSTSEC-2026-0594, `cookie` 0.18.2) appeared between the
+  task write-up and implementation; deleting only the bound ignore would have
+  left `cargo deny check advisories` red. Fixed with the minimal patch bump
+  `cookie 0.18.2 → 0.18.3` in `Cargo.lock` (within tower-cookies' `^0.18`
+  range), NOT with another ignore — an ignore that suppresses a real bug is
+  the exact hole T045 exists to close.
+- `time`'s `Rfc3339` deliberately accepts any single separator byte at index
+  10; a validator needs its own `{T, t, ' '}` guard. Its leap-second
+  stand-in (`23:59:59.999999999`) and fraction caps differ from chrono —
+  capture a `input → accept/reject → normalized value` oracle BEFORE porting.
+- `OffsetDateTime::to_offset()` PANICS when the target offset's wall clock
+  leaves `Date`'s range; a parseable user input like
+  `9999-12-31T23:30:00-05:00` reaches it through `parse_due_date`. Always
+  normalize offsets with `checked_to_offset()` and propagate `None` as a
+  validation failure — especially in adapters meant for a wider-range DB
+  type (T052's Postgres `TIMESTAMPTZ`).
+- Security invariants belong in code: the MySQL session `time_zone` pin is
+  applied in both connect-options branches (and validated at boot), not
+  asserted on one arbitrary pooled connection. `sqlx` already sends
+  `TimeZone=UTC` for Postgres; there is no `PgConnectOptions::timezone()`.

@@ -268,3 +268,41 @@ surface; the 30 s `TimeoutLayer` path is unchanged (503 + `Retry-After: 30`).
 MariaDB floor moves to **11.4 LTS** (10.6 EOL 2026-07-06) — the
 `backend-mariadb` CI leg runs `mariadb:11.4` and executes the
 migration/backfill + ordering suites, not just fmt/clippy/`migrate run`.
+
+## 13. T045 — `chrono` → `time` parsing deltas (2026-11-30)
+
+The **wire format is unchanged**: every timestamp still reaches the API as
+`YYYY-MM-DDTHH:MM:SS.ffffffZ` through the single `format_timestamp` choke
+point, and `created_at`/`updated_at`/`due_date` remain strings (the latter
+nullable). Utoipa types, column types (`DATETIME(6)`, `TIMESTAMP(6)`) and
+migrations are untouched. Only the *accepted syntax* of `due_date` changes,
+as characterized by a table-driven oracle captured before the port:
+
+- **RFC 3339** with `Z`, `+00:00`, `-00:00`, `+02:00`, `-05:00` → UTC-naive,
+  unchanged. Lowercase `t`/`z` and a space separator remain accepted.
+- **Arbitrary separators** (`x`, `_`, `-` at byte 10) are now **rejected**:
+  `time`'s `Rfc3339` would skip any one separator byte, so the parser adds
+  an explicit `input.as_bytes()[10] ∈ {T, t, ' '}` guard.
+- **U+2212 minus** in an offset and **variable-width numeric fields**
+  (`2026-1-1T0:0:0`) are now rejected (the old parser accepted both).
+- **Leap second `:60`** is accepted only at a valid stand-in
+  (`2026-12-31T23:59:60Z` → `23:59:59.999999999`); the old parser accepted
+  `:60` at any time of day and produced seconds ≥ 60.
+- **UTC-overflow offsets:** an offset whose UTC normalization would leave
+  `time`'s supported date range (e.g. `9999-12-31T23:30:00-05:00`) is now
+  **rejected** instead of being accepted; the old parser accepted it. The
+  conversion uses `checked_to_offset` so this is a normal validation failure,
+  not a panic.
+- **Fraction digits:** the RFC 3339 path accepts long fractions and keeps the
+  first nine nanoseconds (encoder truncates to micros); the naive path's
+  `[subsecond]` caps at 32 digits, so a 40-digit naive fraction is now
+  rejected. Zero/one/six/nine-digit fractions remain accepted on both paths.
+- `24:00`, impossible dates (`2026-02-30`, `2026-13-01`), whitespace, trailing
+  junk, multiple dots, empty input and out-of-year-bound dates remain rejected.
+- Pre-1970 `due_date` values are still accepted (`DATETIME(6)`, unlike the
+  session `TIMESTAMP(6)` column, has no 1970 lower bound).
+
+Session `expiry_date` additionally gains an **explicit MySQL-family
+`TIMESTAMP(6)` predicate** (`1970-01-01 00:00:01` … `2038-01-19
+03:14:07.499999` UTC) that the old ~±262k-year check never enforced; values
+outside it now fail with a typed backend error.

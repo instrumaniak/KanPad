@@ -310,30 +310,28 @@ pub fn parse_card_filters(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DueDateBoundaries {
     /// 00:00:00 UTC of the current day.
-    pub start_of_today: chrono::NaiveDateTime,
+    pub start_of_today: time::PrimitiveDateTime,
     /// 00:00:00 UTC of the next day.
-    pub start_of_tomorrow: chrono::NaiveDateTime,
+    pub start_of_tomorrow: time::PrimitiveDateTime,
     /// 00:00:00 UTC 7 days after `start_of_today` (rolling 7-day window in UTC;
     /// upper bound is exclusive). NOT "next Monday".
-    pub start_of_next_week: chrono::NaiveDateTime,
+    pub start_of_next_week: time::PrimitiveDateTime,
 }
 
 /// Compute due-date boundaries from current UTC time.
 pub fn due_date_boundaries_now() -> DueDateBoundaries {
-    due_date_boundaries_at(chrono::Utc::now())
+    due_date_boundaries_at(time::OffsetDateTime::now_utc())
 }
 
 /// Compute due-date boundaries at a specific UTC instant.
-pub fn due_date_boundaries_at(now: chrono::DateTime<chrono::Utc>) -> DueDateBoundaries {
-    let today = now.date_naive();
-    let start_of_today = today.and_hms_opt(0, 0, 0).expect("valid midnight");
-    let start_of_tomorrow = (today + chrono::Days::new(1))
-        .and_hms_opt(0, 0, 0)
-        .expect("valid midnight");
+pub fn due_date_boundaries_at(now: time::OffsetDateTime) -> DueDateBoundaries {
+    let today = now.date();
+    let start_of_today = today.with_time(time::Time::MIDNIGHT);
+    let start_of_tomorrow = (today + time::Duration::days(1)).with_time(time::Time::MIDNIGHT);
     // `this_week`: `due_date IS NOT NULL AND due_date >= start_of_today_utc
     // AND due_date < start_of_next_week_utc`, rolling 7-day window in UTC.
     // Upper bound is `start_of_today` + 7 days, NOT next Monday.
-    let start_of_next_week = start_of_today + chrono::Days::new(7);
+    let start_of_next_week = start_of_today + time::Duration::days(7);
     DueDateBoundaries {
         start_of_today,
         start_of_tomorrow,
@@ -615,12 +613,21 @@ mod tests {
     #[test]
     fn due_date_boundaries_monday_week_window() {
         // 2026-11-25 is a Wednesday
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:34:56Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now = time::OffsetDateTime::parse(
+            "2026-11-25T12:34:56Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
         let b = due_date_boundaries_at(now);
-        assert_eq!(b.start_of_today.to_string(), "2026-11-25 00:00:00");
-        assert_eq!(b.start_of_tomorrow.to_string(), "2026-11-26 00:00:00");
-        assert_eq!(b.start_of_next_week.to_string(), "2026-12-02 00:00:00");
+        for (value, year, month, day) in [
+            (b.start_of_today, 2026, 11, 25),
+            (b.start_of_tomorrow, 2026, 11, 26),
+            (b.start_of_next_week, 2026, 12, 2),
+        ] {
+            assert_eq!(value.date().year(), year);
+            assert_eq!(value.date().month() as u8, month);
+            assert_eq!(value.date().day(), day);
+            assert_eq!(value.time(), time::Time::MIDNIGHT);
+        }
     }
 }

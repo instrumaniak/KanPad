@@ -14,8 +14,8 @@
 //! projects + T20 AC) mandates cascade. Columns/cards/notes under those
 //! boards follow via DB-side cascades.
 
-use chrono::NaiveDateTime;
 use sqlx::{MySql, MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::ProjectId,
@@ -34,9 +34,9 @@ pub struct ProjectRow {
     /// `COUNT(boards.id)` for this project (user-scoped join).
     pub board_count: i64,
     /// `projects.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `projects.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Escape a `LIKE` pattern in Rust (`%`/`_`/`\` get a backslash prefix) so
@@ -122,7 +122,7 @@ where
     builder.push_bind(limit);
     builder.push(" OFFSET ");
     builder.push_bind(page.saturating_sub(1).saturating_mul(limit));
-    let rows: Vec<(i32, String, i64, NaiveDateTime, NaiveDateTime)> = builder
+    let rows: Vec<(i32, String, i64, PrimitiveDateTime, PrimitiveDateTime)> = builder
         .build_query_as()
         .fetch_all(ex)
         .await

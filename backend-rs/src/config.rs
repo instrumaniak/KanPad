@@ -473,6 +473,21 @@ pub enum ConfigError {
     LegacyNodeEnv,
 }
 
+/// Apply the non-negotiable UTC session time zone to MySQL connect options.
+///
+/// `sqlx` encodes `time::OffsetDateTime` as UTC wall-clock components for
+/// `TIMESTAMP`, and the session sweeper compares against `UTC_TIMESTAMP(6)`.
+/// Pinning the session `time_zone` at connect time makes that invariant
+/// structural on **every** pooled connection — testing one `fetch_one` cannot
+/// prove it, and a server default is not a contract. Both configuration
+/// branches go through this one function, so an explicit `DATABASE_URL`
+/// cannot opt out.
+pub fn pin_mysql_utc(
+    options: sqlx::mysql::MySqlConnectOptions,
+) -> sqlx::mysql::MySqlConnectOptions {
+    options.timezone(Some("+00:00".to_string()))
+}
+
 impl Settings {
     /// Load once at boot: `.env` (if present), then environment, then validate.
     ///
@@ -586,8 +601,15 @@ impl Settings {
     /// [`Settings::validate`], so a `None` here is defense-in-depth.)
     pub fn connect_options(&self) -> Option<sqlx::mysql::MySqlConnectOptions> {
         match self.database_url.as_deref() {
-            Some(explicit) => explicit.parse().ok(),
-            None => Some(
+            // An explicit `DATABASE_URL` does NOT get to opt out of the UTC
+            // pin: sqlx encodes `OffsetDateTime` as UTC wall-clock components
+            // and the session sweep uses `UTC_TIMESTAMP(6)`, so a URL with a
+            // non-UTC server time zone would silently corrupt timestamps.
+            Some(explicit) => explicit
+                .parse::<sqlx::mysql::MySqlConnectOptions>()
+                .ok()
+                .map(pin_mysql_utc),
+            None => Some(pin_mysql_utc(
                 sqlx::mysql::MySqlConnectOptions::new()
                     .host(&self.db_host)
                     .port(self.db_port)
@@ -596,7 +618,7 @@ impl Settings {
                     .database(&self.db_name)
                     .charset("utf8mb4")
                     .collation("utf8mb4_unicode_ci"),
-            ),
+            )),
         }
     }
 
@@ -810,6 +832,20 @@ impl Settings {
                 "database name {db_name:?} is not a valid MySQL identifier: it must start with a \
                  letter or underscore and contain only letters, digits, `_`, or `$`"
             )));
+        }
+        // Boot assertion: the UTC invariant is enforced in CODE, not merely
+        // asserted in tests. `MySqlConnectOptions` has no public timezone
+        // getter, so the driver's own Debug rendering is the witness; if a
+        // future refactor drops `pin_mysql_utc` from either branch, boot fails
+        // here instead of silently storing shifted timestamps.
+        let options = self.connect_options().ok_or_else(|| {
+            ConfigError::Invalid("DATABASE_URL does not yield MySQL connect options".to_string())
+        })?;
+        if !format!("{options:?}").contains(r#"timezone: Some("+00:00")"#) {
+            return Err(ConfigError::Invalid(
+                "MySQL session time zone must be pinned to +00:00 (UTC) on every connection"
+                    .to_string(),
+            ));
         }
         if self.db_max_connections == 0 {
             return Err(ConfigError::Invalid(
@@ -1845,6 +1881,51 @@ mod tests {
             rendered.contains(r#"password: Some("pa/ss#1")"#),
             "the password must round-trip byte-exactly: {rendered}"
         );
+    }
+
+    /// The UTC session-time-zone pin is present on BOTH connect-options
+    /// paths (explicit `DATABASE_URL` and `DB_*` parts). An explicit URL must
+    /// not be able to opt out: the sweep compares against `UTC_TIMESTAMP(6)`.
+    #[test]
+    fn mysql_utc_timezone_pin_is_on_both_paths() {
+        for vars in [base_vars(), with_db_name("kanpad")] {
+            let settings = Settings::from_pairs(&vars).expect("settings load");
+            let options = settings.connect_options().expect("connect options");
+            assert!(
+                format!("{options:?}").contains(r#"timezone: Some("+00:00")"#),
+                "every connect-options path must pin UTC: {options:?}"
+            );
+        }
+    }
+
+    /// Source tripwire: the UTC invariant lives in `connect_options()`, not
+    /// in a compensating runtime session-variable assignment that would apply
+    /// to only one pooled connection. Both branches must call the pinner.
+    #[test]
+    fn timezone_pin_is_structural_not_a_runtime_set_statement() {
+        let source = std::fs::read_to_string("src/config.rs").expect("config source readable");
+        let connect_options_body = source
+            .split("pub fn connect_options")
+            .nth(1)
+            .expect("connect_options present")
+            .split("/// Log the **effective** boot configuration")
+            .next()
+            .expect("connect_options body ends");
+        assert_eq!(
+            connect_options_body.matches("pin_mysql_utc").count(),
+            2,
+            "both the URL and the DB_* branch must apply the UTC pin"
+        );
+        // Build the forbidden needle dynamically so the tripwire's own source
+        // does not supply a false positive.
+        let forbidden = ["SET", "time_zone"].join(" ");
+        for path in ["src/config.rs", "src/db.rs", "src/common/session_store.rs"] {
+            let body = std::fs::read_to_string(path).expect("source readable");
+            assert!(
+                !body.contains(&forbidden),
+                "{path} must not paper over the missing pin with a runtime SET"
+            );
+        }
     }
 
     /// T005 step 5: `database_url()` percent-encodes the userinfo, so the

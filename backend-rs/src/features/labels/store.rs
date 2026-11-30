@@ -10,8 +10,8 @@
 //! in [`crate::common::label_seed`] (single owner; this module never copies
 //! the defaults).
 
-use chrono::NaiveDateTime;
 use sqlx::{MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::LabelId,
@@ -30,9 +30,9 @@ pub struct LabelRow {
     /// `labels.color` (one of the 6 enum values).
     pub color: String,
     /// `labels.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `labels.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Format a [`LabelRow`] timestamp pair for the wire (single owner — see

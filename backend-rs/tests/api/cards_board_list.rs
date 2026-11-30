@@ -13,6 +13,16 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::MySqlPool;
 
+/// Deterministic UTC-naive datetime fixture (the `time` crate has no
+/// `parse_from_str`; a literal format description keeps the shape explicit).
+fn dt(raw: &str) -> time::PrimitiveDateTime {
+    time::PrimitiveDateTime::parse(
+        &raw.replace(' ', "T"),
+        time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"),
+    )
+    .expect("fixture datetime parses")
+}
+
 fn names(body: &serde_json::Value) -> Vec<String> {
     body["data"]
         .as_array()
@@ -65,9 +75,9 @@ async fn board_cards_list_pagination_sort_and_validation(pool: MySqlPool) {
     .bind("Alpha")
     .bind(col_a)
     .bind("a0")
-    .bind(None::<chrono::NaiveDateTime>)
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
+    .bind(None::<time::PrimitiveDateTime>)
+    .bind(dt("2026-01-01 00:00:00"))
+    .bind(dt("2026-01-01 00:00:00"))
     .execute(&pool)
     .await
     .expect("seed alpha");
@@ -79,9 +89,9 @@ async fn board_cards_list_pagination_sort_and_validation(pool: MySqlPool) {
     .bind("Bravo")
     .bind(col_a)
     .bind("a1")
-    .bind(Some(chrono::NaiveDateTime::parse_from_str("2026-05-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap()))
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-02 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-03 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
+    .bind(Some(dt("2026-05-01 00:00:00")))
+    .bind(dt("2026-01-02 00:00:00"))
+    .bind(dt("2026-01-03 00:00:00"))
     .execute(&pool)
     .await
     .expect("seed bravo");
@@ -93,9 +103,9 @@ async fn board_cards_list_pagination_sort_and_validation(pool: MySqlPool) {
     .bind("Charlie")
     .bind(col_b)
     .bind("a0")
-    .bind(Some(chrono::NaiveDateTime::parse_from_str("2026-04-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap()))
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-03 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-02 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
+    .bind(Some(dt("2026-04-01 00:00:00")))
+    .bind(dt("2026-01-03 00:00:00"))
+    .bind(dt("2026-01-02 00:00:00"))
     .execute(&pool)
     .await
     .expect("seed charlie");
@@ -108,9 +118,9 @@ async fn board_cards_list_pagination_sort_and_validation(pool: MySqlPool) {
     .bind("Delta")
     .bind(col_b)
     .bind("a1")
-    .bind(None::<chrono::NaiveDateTime>)
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-04 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
-    .bind(chrono::NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
+    .bind(None::<time::PrimitiveDateTime>)
+    .bind(dt("2026-01-04 00:00:00"))
+    .bind(dt("2026-01-01 00:00:00"))
     .execute(&pool)
     .await
     .expect("seed delta");

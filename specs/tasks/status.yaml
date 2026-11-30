@@ -277,7 +277,7 @@ tasks:
     critical: false
   T045:
     name: backend-rust chrono migration
-    status: pending
+    status: done
     depends: ~
     phase: 1
     critical: false

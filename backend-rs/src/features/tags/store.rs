@@ -10,8 +10,8 @@
 //! patches never touch a timestamp column. An omitted create `color` defaults
 //! to teal server-side (`dto.color ?? 'teal'` Nest parity).
 
-use chrono::NaiveDateTime;
 use sqlx::{MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::TagId,
@@ -34,7 +34,7 @@ pub struct TagRow {
     /// `tags.color` (free-form, `<= 20` chars).
     pub color: String,
     /// `tags.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
 }
 
 /// Format a [`TagRow`] timestamp for the wire (single owner — see

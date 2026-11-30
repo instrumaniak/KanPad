@@ -8,7 +8,7 @@
 //! List queries never `SELECT` the `description` TEXT: `has_description` comes
 //! from a SQL `CASE` (boolean only), `checklist_progress` from a batch
 //! aggregation (present only when the card owns at least one checklist).
-//! `DATETIME` selects carry explicit `AS "col: chrono::NaiveDateTime"`
+//! `DATETIME` selects carry explicit `AS "col: time::PrimitiveDateTime"`
 //! overrides (the lockfile `time` 0.3.55 renames `PrimitiveDateTime` →
 //! `PlainDateTime`, so bare `DATETIME` maps to the `time` crate under
 //! `query!`). Nullable selects override with the INNER type (sqlx wraps
@@ -97,11 +97,11 @@ pub struct SummaryRow {
     /// `cards.column_id`.
     pub column_id: i32,
     /// `cards.due_date` (`None` = unset).
-    pub due_date: Option<chrono::NaiveDateTime>,
+    pub due_date: Option<time::PrimitiveDateTime>,
     /// `cards.created_at`.
-    pub created_at: chrono::NaiveDateTime,
+    pub created_at: time::PrimitiveDateTime,
     /// `cards.updated_at`.
-    pub updated_at: chrono::NaiveDateTime,
+    pub updated_at: time::PrimitiveDateTime,
 }
 
 /// One label-link row (decodes the [`fetch_board_card_labels`] select).
@@ -146,9 +146,9 @@ where
         "SELECT k.`id`, k.`title`, k.`column_id`, \
           (CASE WHEN k.`description` IS NOT NULL AND k.`description` REGEXP '[^[:space:]]' \
             THEN 1 ELSE 0 END) AS \"has_description!: i64\", \
-          k.`due_date` AS \"due_date: chrono::NaiveDateTime\", \
-          k.`created_at` AS \"created_at: chrono::NaiveDateTime\", \
-          k.`updated_at` AS \"updated_at: chrono::NaiveDateTime\" \
+          k.`due_date` AS \"due_date: time::PrimitiveDateTime\", \
+          k.`created_at` AS \"created_at: time::PrimitiveDateTime\", \
+          k.`updated_at` AS \"updated_at: time::PrimitiveDateTime\" \
           FROM `cards` k \
           WHERE k.`column_id` IN (SELECT c.`id` FROM `columns` c WHERE c.`board_id` = ?) \
           ORDER BY k.`column_id` ASC, k.`sort_key` ASC, k.`id` ASC",
@@ -348,13 +348,13 @@ where
             has_description,
             column_id: row.try_get("column_id").map_err(AppError::Db)?,
             due_date: row
-                .try_get::<Option<chrono::NaiveDateTime>, _>("due_date")
+                .try_get::<Option<time::PrimitiveDateTime>, _>("due_date")
                 .map_err(AppError::Db)?,
             created_at: row
-                .try_get::<chrono::NaiveDateTime, _>("created_at")
+                .try_get::<time::PrimitiveDateTime, _>("created_at")
                 .map_err(AppError::Db)?,
             updated_at: row
-                .try_get::<chrono::NaiveDateTime, _>("updated_at")
+                .try_get::<time::PrimitiveDateTime, _>("updated_at")
                 .map_err(AppError::Db)?,
         });
     }

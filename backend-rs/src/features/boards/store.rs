@@ -11,14 +11,14 @@
 //! two-step save is non-atomic). `DATETIME` selects need NO type override:
 //! with the in-tree session store (T65) the `sqlx` `time` feature is no
 //! longer enabled, so `query!` maps a bare `DATETIME` to
-//! `chrono::NaiveDateTime` natively. Nullable selects override with
+//! `time::PrimitiveDateTime` natively. Nullable selects override with
 //! the INNER type (`AS "project_id: i32"`, never `Option<i32>`): sqlx wraps
 //! nullable columns in `Option` itself, so an `Option` override double-wraps
 //! to `Option<Option<_>>`. `is_archived` (`tinyint`) decodes as `i8`, never
 //! `bool` — compare `!= 0` in Rust.
 
-use chrono::NaiveDateTime;
 use sqlx::{MySql, MySqlExecutor, QueryBuilder};
+use time::PrimitiveDateTime;
 
 use crate::{
     common::ids::{BoardId, ColumnId, ProjectId},
@@ -54,9 +54,9 @@ pub struct BoardRow {
     /// `boards.view_mode`.
     pub view_mode: String,
     /// `boards.created_at`.
-    pub created_at: NaiveDateTime,
+    pub created_at: PrimitiveDateTime,
     /// `boards.updated_at`.
-    pub updated_at: NaiveDateTime,
+    pub updated_at: PrimitiveDateTime,
 }
 
 /// Insert a board row; returns the new id (`last_insert_id` as `u64` →
@@ -248,9 +248,9 @@ struct BoardPageRow {
     /// `boards.view_mode`.
     view_mode: String,
     /// `boards.created_at`.
-    created_at: NaiveDateTime,
+    created_at: PrimitiveDateTime,
     /// `boards.updated_at`.
-    updated_at: NaiveDateTime,
+    updated_at: PrimitiveDateTime,
     /// Owning project name (`None` = standalone).
     project_name: Option<String>,
 }
@@ -346,9 +346,9 @@ where
     // above, so columns decode dynamically. Types mirror the `query!`
     // overrides in [`fetch_board`]: nullable `project_id`/`project_name`
     // arrive `Option`, `is_archived` (`tinyint`) arrives `i8` — compare
-    // `!= 0` in Rust. `DATETIME` decodes straight into `chrono` here (the
-    // `time`-crate mapping quirk only affects the `query!` macros, which is
-    // why [`fetch_board`] carries explicit `AS` overrides).
+    // `!= 0` in Rust. `DATETIME` decodes straight into `PrimitiveDateTime`
+    // here (no type ambiguity remains after the datetime-crate swap; the
+    // explicit `AS` overrides in [`fetch_board`] are kept for determinism).
     let rows: Vec<BoardPageRow> = builder
         .build_query_as()
         .fetch_all(ex)

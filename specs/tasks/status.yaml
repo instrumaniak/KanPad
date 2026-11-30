@@ -326,9 +326,10 @@ tasks:
   T052:
     name: "Backend: multi-db support"
     status: pending
-    depends: ~
+    depends:
+      - T045
     phase: 1
-    critical: false
+    critical: true
   T053:
     name: Anchor-based card DnD under active board search/filters
     status: done

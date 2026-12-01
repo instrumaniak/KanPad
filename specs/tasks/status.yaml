@@ -269,7 +269,7 @@ tasks:
     critical: true
   T044:
     name: Board column height containment visual
-    status: pending
+    status: done
     depends:
       - T021
       - T022

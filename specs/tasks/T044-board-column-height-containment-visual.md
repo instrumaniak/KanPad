@@ -1,5 +1,8 @@
 # T044: Board column height containment + visual affordances
 
+> **STATUS: done** - partially done through other tasks and decided not to
+> go through the other parts noted here.
+
 > **STATUS: pending.** Wave 1, after T021 + T022. Depends on **T021** (virtualizer,
 > dragOver throttle — owns `column-card-list.tsx`, `drag-drop-context.tsx`) and
 > **T022** (hydration: first-N embedded, per-column load-more, server totals — owns

@@ -61,7 +61,7 @@
     "@playwright/test": "^1.65.0",
     "@rolldown/plugin-babel": "^0.3.1",
     "@storybook/addon-a11y": "^10.6.7",
-    "@storybook/addon-docs": "^10.6.7",
+    "@storybook/addon-docs": "^11.0.2",
     "@storybook/addon-vitest": "^10.6.7",
     "@storybook/react-vite": "^10.6.7",
     "@tailwindcss/vite": "^4.3.5",

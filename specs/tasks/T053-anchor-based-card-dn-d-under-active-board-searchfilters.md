@@ -143,15 +143,16 @@ Anchor scope (all no-oracle cases identical except field name):
 | Same-column reorder onto a visible card | **Allow** | Send `before_card_id = overCard.id`. |
 | Drop at column bottom/end/container area with visible loaded cards and no unloaded matching tail | **Allow** | Send `after_card_id = lastVisibleLoadedCard.id` (`column_id` for cross-column). Container-over never maps to top/start. |
 | Drop at column top/start area with visible loaded cards | **Allow** | Send `before_card_id = firstVisibleLoadedCard.id` only when over first card/top-start target is explicitly resolved. |
-| Drop into truly empty column (`total_cards == 0`) | **Allow** | Cross-column append `{ column_id }` is unambiguous. |
-| Drop into column with no visible loaded anchor cards while hidden/unloaded matching cards exist | **Block** with neutral toast + polite status, no mutation | No safe visual anchor. |
+| Drop into truly empty column (`total_cards == 0`, adjusted for a live-inserted active card) | **Allow** | Cross-column append `{ column_id }` is unambiguous. Unknown `total_cards` is not provably empty (fail closed). |
+| Drop (cross-column) into a hidden-only column with no matching cards (`total_cards > 0`, adjusted `matching_cards == 0`, no visible anchors) — amended 2026-12-18 | **Allow** | Append `{ column_id }` targets the real end server-side (all DB cards), so placement is unambiguous despite hidden non-matching cards. Same-column drops remain **Block**. |
+| Drop into column with no visible loaded anchor cards while hidden/unloaded matching cards exist (`matching_cards > 0` adjusted, or unknown) | **Block** with neutral toast + polite status, no mutation | No safe visual anchor. |
 | Drop at visual end/container when matching tail not fully loaded (`visibleCount < effectiveTotal`) | **Block** with neutral toast + polite status, no mutation | Ambiguous unloaded matching tail. |
 | Move All Cards | **Keep disabled** | Operates on hidden cards; surprising/destructive. |
 | Sort by Date | **Keep disabled** | Global reorder of all cards in column. |
 | Keyboard DnD | **Allow** with same anchor/ambiguity rules | Same semantics as pointer; covered by tests or explicitly deferred with justification. |
 | Add/edit/open/delete card | **Allow** | Not position-ambiguous. |
 
-`effectiveTotal = filterActive ? (matching_cards ?? visibleCount) : (total_cards ?? visibleCount)`. If `filterActive` is true and `matching_cards` is undefined/unknown, treat end/container drop as **ambiguous/fail closed** unless the target column is truly empty (`total_cards === 0`). Resolver must use the same totals source as `ColumnCardList`/`useLoadMoreColumnCards`.
+`effectiveTotal = filterActive ? (matching_cards ?? visibleCount) : (total_cards ?? visibleCount)`. If `filterActive` is true and `matching_cards` is undefined/unknown, treat end/container drop as **ambiguous/fail closed** unless the target column is truly empty (numeric `total_cards === 0`, adjusted for a live-inserted active card; unknown `total_cards` never counts as empty). Sole exception (2026-12-18): a cross-column container drop into a hidden-only target whose adjusted `matching_cards === 0` appends to the real end. Resolver must use the same totals source as `ColumnCardList`/`useLoadMoreColumnCards`.
 
 ## Frontend Design
 
@@ -164,7 +165,7 @@ Anchor scope (all no-oracle cases identical except field name):
 - **Drop resolver module:** `frontend/src/features/cards/drop-resolver.ts` exporting a pure `resolveCardDrop(...)` returning `{ kind: 'anchor', payload } | { kind: 'append', payload } | { kind: 'blocked', reason }`. Inputs: active/over event, active columns snapshot, filterActive, counts (`matching_cards`/`total_cards`/visible), loaded counts. Container-over maps to "after last visible loaded anchor"; top/start only via over-first-card/top-start target explicitly resolved. v1 over-card rule: `before over card`. No pointer midpoint in v1.
 - **Cross-column payload rule:** any cross-column anchor or append move must include `column_id: <targetColumnId>`. Same-column anchor moves may omit `column_id`.
 - **Blocked feedback (locked):** persistently mounted polite region inside `DragDropContext` with `data-testid="dnd-blocked-status"`, `role="status"`, `aria-live="polite"`; update its text on every blocked drop so repeated identical blocks are re-announced (nonce/clear-set pattern acceptable). Also show a **neutral/default non-assertive** visual toast with title `"Can't drop here while filters are active."` Do **not** use `error`/`destructive` toast types (toast provider maps them to assertive alert). No focus steal, no mutation.
-- **Count deltas (filtered):** cross-column moves adjust `matching_cards` +/-1 and `total_cards` +/-1 in the active filtered cache; same-column reorders leave counts unchanged. Empty column detection under filter uses `total_cards === 0` (unfiltered empty).
+- **Count deltas (filtered):** cross-column moves adjust `matching_cards` +/-1 and `total_cards` +/-1 in the active filtered cache; same-column reorders leave counts unchanged. Empty column detection under filter uses numeric `total_cards === 0` (unfiltered empty), adjusted by subtracting the active card when a live dragOver write already inserted it; unknown `total_cards` fails closed. Hidden-only/no-match targets (`total_cards > 0`, adjusted `matching_cards === 0`) allow cross-column container append only (2026-12-18).
 - **Blocked drops:** no optimistic write, no mutation; invalidate board-scoped columns prefix to roll back any live rearrangement.
 - **Stable sensors:** always pass `sensors={sensors}` to `DndContext` (no conditional `[]`). Enforce disabled/blocked behavior in handlers/resolver; keep `disabled` prop only for true hard-disable cases.
 - **Mutual exclusivity validation order (backend):** evaluate in `update_card` before any DB work; report all conflicting present fields in `errors[]`.
@@ -186,10 +187,10 @@ Anchor scope (all no-oracle cases identical except field name):
 Return one of:
 
 - `{ kind: 'anchor', payload: { before_card_id } | { after_card_id } | { column_id, before_card_id } | { column_id, after_card_id } }`
-- `{ kind: 'append', payload: { column_id } }` (truly empty target column only)
+- `{ kind: 'append', payload: { column_id } }` (truly empty target column, or — cross-column only — a filtered hidden-only target with adjusted `matching_cards === 0`)
 - `{ kind: 'blocked', reason: 'no-visible-anchor' | 'unloaded-tail' | 'hidden-only-target' }`
 
-Rules: over-card => `before_card_id = overCard.id`; container/end with safe visible anchor => `after_card_id = lastVisibleLoadedCard.id`; top/start only via over-first-card => `before_card_id = firstVisibleLoadedCard.id`; container-over never maps to top; empty target (`total_cards === 0`) => append with `column_id`; filter active and `matching_cards` unknown => fail closed for ambiguous end/container drops.
+Rules: over-card => `before_card_id = overCard.id`; container/end with safe visible anchor => `after_card_id = lastVisibleLoadedCard.id`; top/start only via over-first-card => `before_card_id = firstVisibleLoadedCard.id`; container-over never maps to top; empty target (numeric `total_cards === 0`, adjusted for a live-inserted active card) => append with `column_id`; filtered hidden-only target with adjusted `matching_cards === 0` => cross-column container append with `column_id` (same-column blocked); filter active and `matching_cards` unknown => fail closed for ambiguous end/container drops.
 
 ### Filtered optimistic rules
 
@@ -257,10 +258,10 @@ Rules: over-card => `before_card_id = overCard.id`; container/end with safe visi
 - [ ] Backend `PATCH /api/v1/cards/{id}` supports additive `before_card_id`/`after_card_id`, with move-path trigger, mutual exclusivity, `position: null` treated as absent, cross-column target resolution requiring `column_id`, and same generic no-oracle 400 `validation-error` for invalid anchor-scope/self/concurrent-missing cases.
 - [ ] Anchor-based moves are correct on MySQL 8.4 and MariaDB 11.4 for same/cross-column moves, including scalar+anchor; existing point-move/rebalance/retry/D3 semantics preserved.
 - [ ] When search/filter is active, board-view users can drag/drop cards across columns and reorder within a column when drop resolves to a safe visible anchor (over-card, container/end, top/start, empty column); move persists after reload under the active filter and global order is correct after clearing filters.
-- [ ] Ambiguous drops (no visible anchor, unloaded matching tail, hidden-only target, unknown `matching_cards` for ambiguous end/container) are blocked with neutral/default non-assertive toast (title `"Can't drop here while filters are active."`) + persistently mounted polite `aria-live` region (`data-testid="dnd-blocked-status"`, `role="status"`, `aria-live="polite"`), repeated announcements for identical blocked drops, no focus steal, and no mutation request.
+- [ ] Ambiguous drops (no visible anchor, unloaded matching tail, hidden-only target with adjusted `matching_cards > 0` or unknown counts, unknown `matching_cards` for ambiguous end/container) are blocked with neutral/default non-assertive toast (title `"Can't drop here while filters are active."`) + persistently mounted polite `aria-live` region (`data-testid="dnd-blocked-status"`, `role="status"`, `aria-live="polite"`), repeated announcements for identical blocked drops, no focus steal, and no mutation request. Exception (2026-12-18): a cross-column container drop into a hidden-only target with adjusted `matching_cards === 0` appends to the real end instead of blocking.
 - [ ] Sort-by-date and Move All Cards remain disabled under active search/filter with explicit affordance/copy.
 - [ ] Filtered DnD uses captured active filtered query cache for optimistic UI; no dual-cache writes; no fake filtered-position fabrication; cross-column moves adjust `matching_cards` and `total_cards` by 1; same-column reorders leave counts unchanged; board-scoped prefix invalidation on settle/error/cancel/blocked rollback; no global `['columns']` invalidation for board DnD.
-- [ ] E2E covers allowed filtered cross-column/same-column DnD (including empty-column and top/start anchor where feasible), blocked ambiguous case with visible+polite feedback and zero guarded mutations, and still-disabled sort/move-all, using API-seeded/no-waitForTimeout/scoped/virtualization-safe/bounded-scroll patterns. Keyboard DnD covered under same rules or explicitly deferred with justification.
+- [ ] E2E covers allowed filtered cross-column/same-column DnD (including empty-column, hidden-only/no-match append, and top/start anchor where feasible), blocked ambiguous case with visible+polite feedback and zero guarded mutations (hidden-only-with-matching states unreachable via the API embed are covered at resolver/context unit level), and still-disabled sort/move-all, using API-seeded/no-waitForTimeout/scoped/virtualization-safe/bounded-scroll patterns. Keyboard DnD covered under same rules or explicitly deferred with justification.
 - [ ] Frontend/backend tests and typegen checks pass; no regression in unfiltered DnD behavior.
 
 ## Risks / Open Questions
@@ -279,6 +280,7 @@ Rules: over-card => `before_card_id = overCard.id`; container/end with safe visi
 - Web research references: LexoRank filtered reorder stability (appcraft.nl), Atlassian Pragmatic DnD design guidelines, MDN `aria-live`, Chrome drag-and-drop/toast accessibility guidance, Primer drag-and-drop a11y, WP Accessibility toasts.
 - Small cleanup included: always pass stable `sensors={sensors}` to DndContext to avoid React 19/dnd-kit dep-array-size warning.
 - This task is a behavior/spec amendment, not a silent relaxation of T050/T051 guardrails.
+- Amendment (2026-12-18): empty-column drops blocked after the live dragOver write (the write bumps the target's counts, so emptiness is now computed adjusted for the active card, requiring a numeric `total_cards`), and cross-column container drops into hidden-only targets with adjusted `matching_cards === 0` append to the real end. This narrows review finding R3 below: its deterministic blocked scenario is now the `matching_cards > 0`/unknown variant only. R3's row is kept as the historical record.
 ## Review Findings (2026-11-27)
 
 Post-implementation review of the T053 working tree: diff review against the locked

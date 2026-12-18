@@ -17,8 +17,10 @@ import { monitoringTest, assertNoErrors } from './test-utils';
  *   to sort cards" / "Clear search and filters to move all cards"; board banner "Sorting and move-all are
  *   disabled while search or filters are active. Card drag and drop is available for visible cards.";
  *   list view shows "Drag and drop is disabled while search or filters are active." (list view remains no-DnD);
- *   card DnD allowed for visible anchors under filter. Ambiguous drops (no visible anchor, unloaded matching tail,
- *   hidden-only target, unknown matching_cards for ambiguous end/container) show neutral/default non-assertive
+ *   card DnD allowed for visible anchors under filter. Exception (2026-12-18): a cross-column container drop into
+ *   a hidden-only target whose adjusted matching_cards === 0 appends to the real end ({column_id} only).
+ *   Ambiguous drops (no visible anchor, unloaded matching tail, hidden-only target with matching_cards > 0 or
+ *   unknown, unknown matching_cards for ambiguous end/container) show neutral/default non-assertive
  *   toast title "Can't drop here while filters are active." + persistently mounted polite feedback via
  *   data-testid="dnd-blocked-status" (role="status", aria-live="polite", repeated announcements for identical
  *   drops), no focus steal, no mutation. Guarded mutations (sort, move-all, blocked drop) must not be sent.
@@ -290,7 +292,7 @@ monitoringTest.describe('Board server-driven search/filter (T051)', () => {
     assertNoErrors(monitoring);
   });
 
-  monitoringTest('T053: filter-active sort/move-all disabled, card DnD allowed, ambiguous drop blocked', async ({ page, request, monitoring }) => {
+  monitoringTest('T053: filter-active sort/move-all disabled, card DnD allowed, hidden-only no-match append', async ({ page, request, monitoring }) => {
     test.setTimeout(120_000);
     const boardId = await createBoard(request, `T053 DnD ${Date.now()}`);
     const cols = await getColumns(request, boardId);
@@ -299,16 +301,13 @@ monitoringTest.describe('Board server-driven search/filter (T051)', () => {
 
     await createCard(request, { title: 'DnD A1', column_id: colA.id, position: 0 });
     await createCard(request, { title: 'DnD A2', column_id: colA.id, position: 1 });
-    // colB: all matching cards fit in the initial embed, so a container drop
-    // always resolves to a visible anchor (never the unloaded-tail path).
     for (let i = 1; i <= 3; i += 1) {
       await createCard(request, { title: `DnD B0${i}`, column_id: colB.id, position: i - 1 });
     }
-    // colC: cards exist but none match the active search (hidden-only target) —
-    // a deterministic ambiguous drop. An unloaded matching tail was NOT
-    // deterministic: hydration fills it, which turns the drop into an allowed
-    // one (T053 R3).
-    await createCard(request, { title: 'Hidden C1', column_id: colC.id, position: 0 });
+    // colC: cards exist but none match the active search (hidden-only, no-match
+    // target). Appending to the real end is unambiguous (server places at end);
+    // there is no visible anchor to place before/after.
+    const hiddenC = await createCard(request, { title: 'Hidden C1', column_id: colC.id, position: 0 });
 
     await uiLogin(page);
     await page.goto(`/board/${boardId}`);
@@ -363,57 +362,53 @@ monitoringTest.describe('Board server-driven search/filter (T051)', () => {
     page.on('request', onRequest);
 
     const a1 = columnA.locator('[data-testid="virtual-card-row"]').filter({ hasText: 'DnD A1' }).first();
-    const colBDroppable = page.locator(`[data-column-id="${colB.id}"]`).locator('[data-testid="column-droppable"]').first();
     const colCDroppable = page.locator(`[data-column-id="${colC.id}"]`).locator('[data-testid="column-droppable"]').first();
 
-    // Allowed filtered DnD: A1 -> end of colB (container drop over a fully
-    // loaded column resolves to the last visible anchor).
-    const moveRespPromise = page.waitForResponse(
+    // Allowed filtered DnD into a hidden-only, no-match column (reported case):
+    // colC has a hidden non-matching card but matching_cards === 0 under the
+    // active filter, so a container drop appends to the real end (unambiguous).
+    // (The moved card itself matches the filter, so it becomes visible in colC.)
+    const moveHiddenResp = page.waitForResponse(
       (r) => r.request().method() === 'PATCH' && /\/api\/v1\/cards\/\d+/.test(r.url()) && r.status() === 200,
       { timeout: 15000 },
     );
-    await pointerDragToZone(page, a1, colBDroppable, 'bottom');
-    await moveRespPromise; // no .catch(): a drag that never fires the PATCH must fail here
+    await pointerDragToZone(page, a1, colCDroppable, 'center');
+    await moveHiddenResp;
     await expect(page.getByTestId('dnd-blocked-status')).toHaveText('');
     expect(cardPatches).toHaveLength(1);
     expect(guardedRequests).toEqual([]);
 
-    const colBLoc = page.locator(`[data-column-id="${colB.id}"]`);
-    const a1InB = colBLoc.locator('[data-testid="virtual-card-row"]').filter({ hasText: 'DnD A1' }).first();
-    await expect(a1InB).toBeVisible({ timeout: 10000 });
+    const colCLoc = page.locator(`[data-column-id="${colC.id}"]`);
+    const a1InC = colCLoc.locator('[data-testid="virtual-card-row"]').filter({ hasText: 'DnD A1' }).first();
+    await expect(a1InC).toBeVisible({ timeout: 10000 });
+    await expect(colCLoc.getByText('Hidden C1')).toHaveCount(0);
 
-    // Blocked ambiguous drop: colC exists (total_cards > 0) but shows nothing
-    // that matches the search, so there is no visible anchor to drop against.
-    const blockedText = "Can't drop here while filters are active.";
-    await pointerDragToZone(page, a1InB, colCDroppable, 'center');
-    await expect(page.getByTestId('dnd-blocked-status')).toHaveText(blockedText, { timeout: 15000 });
-    await expect(page.getByText(blockedText).first()).toBeVisible(); // neutral, non-assertive toast
-    expect(cardPatches).toHaveLength(1); // blocked drop sent no card PATCH
-    expect(guardedRequests).toEqual([]);
+    // Blocked-feedback/no-mutation/re-announce for ambiguous filtered drops
+    // (unloaded matching tail, hidden-only with matching cards or unknown
+    // matching count) is covered by drop-resolver + drag-drop-context unit
+    // tests (the hidden-only-with-matching state is not reachable via the API
+    // embed, which always loads matching cards first).
 
-    // The blocked drop rolled back to server state: A1 is back in colB.
-    await expect(a1InB).toBeVisible({ timeout: 15000 });
-    const firstAnnouncement = (await page.getByTestId('dnd-blocked-status').textContent()) ?? '';
-
-    // An identical blocked drop must RE-announce (nonce/ZWSP): a no-op write
-    // would leave the text identical and the polite region silent.
-    await pointerDragToZone(page, a1InB, colCDroppable, 'center');
-    await expect
-      .poll(async () => (await page.getByTestId('dnd-blocked-status').textContent()) ?? '', { timeout: 15000 })
-      .not.toBe(firstAnnouncement);
-    expect(await page.getByTestId('dnd-blocked-status').textContent()).toContain(blockedText);
-    expect(cardPatches).toHaveLength(1);
-    expect(guardedRequests).toEqual([]);
+    // Persistence (DB re-read): A1 is in colC after the hidden card — the
+    // append went to the real end, not before the hidden non-matching card.
+    const persistedRes = await request.get(`${E2E_API}/api/v1/boards/${boardId}/columns`, { headers: { Cookie: cookies } });
+    expect(persistedRes.ok()).toBe(true);
+    const persistedCols = (await persistedRes.json()).data as Array<{ id: number; cards: Array<{ id: number; title: string }> }>;
+    const persistedC = persistedCols.find((c) => c.id === colC.id);
+    expect(persistedC?.cards.map((c) => c.title)).toEqual(['Hidden C1', 'DnD A1']);
+    expect(persistedC?.cards.some((c) => c.id === hiddenC.id)).toBe(true);
 
     // Verify persistence via reload under same filter.
     await page.reload();
     await expect(page.getByLabel('Search cards')).toBeVisible({ timeout: 15000 });
-    await page.getByLabel('Search cards').fill('DnD');
-    await page.waitForResponse(
+    const reloadResp = page.waitForResponse(
       (r) => r.request().method() === 'GET' && r.url().includes('/columns') && r.url().includes('search=DnD'),
       { timeout: 15000 },
     );
-    await expect(page.locator(`[data-column-id="${colB.id}"]`).getByText('DnD A1')).toBeVisible({ timeout: 10000 });
+    await page.getByLabel('Search cards').fill('DnD');
+    await reloadResp;
+    await expect(page.locator(`[data-column-id="${colC.id}"]`).getByText('DnD A1')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator(`[data-column-id="${colA.id}"]`).getByText('DnD A1')).toHaveCount(0);
     expect(guardedRequests).toEqual([]);
 
     // List view remains no-DnD with accurate copy.

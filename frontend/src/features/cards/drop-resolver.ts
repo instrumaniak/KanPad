@@ -46,9 +46,22 @@ function effectiveTotal(
   return undefined;
 }
 
-function isTrulyEmpty(column: { total_cards?: number; cards: Array<{ id: number }> }) {
-  if (typeof column.total_cards === 'number') return column.total_cards === 0;
-  return column.cards.length === 0;
+function isTrulyEmpty(
+  column: { total_cards?: number; cards: Array<{ id: number }> },
+  activeCardId: number,
+) {
+  // A live dragOver write has already inserted the dragged card into the
+  // target and bumped its authoritative counts. Remove the active card before
+  // testing emptiness, otherwise an originally empty column looks occupied and
+  // its drop is blocked as "hidden-only" (no other visible anchor exists).
+  const activeIsInTarget = column.cards.some((c) => c.id === activeCardId);
+  const others = column.cards.filter((c) => c.id !== activeCardId);
+  // Unknown authoritative count: not provably empty. Fail closed (the caller
+  // falls through to the visible-anchor / hidden-only guards below) rather
+  // than treating "only the active card is loaded" as "no other cards exist".
+  if (typeof column.total_cards !== 'number') return false;
+  const authoritative = Math.max(0, column.total_cards - (activeIsInTarget ? 1 : 0));
+  return authoritative === 0 && others.length === 0;
 }
 
 /**
@@ -76,7 +89,7 @@ export function resolveCardDrop(input: ResolveCardDropInput): DropResolution {
   const columnIdPayload = crossColumn ? { column_id: targetColumnId } : {};
 
   // Truly empty target column: unambiguous append for cross-column moves.
-  if (isTrulyEmpty(target)) {
+  if (isTrulyEmpty(target, activeCardId)) {
     if (crossColumn) {
       return { kind: 'append', payload: { column_id: targetColumnId } };
     }
@@ -104,6 +117,24 @@ export function resolveCardDrop(input: ResolveCardDropInput): DropResolution {
 
   // Container/end drop.
   if (visibleCount === 0) {
+    if (filterActive) {
+      // Live dragOver may have inserted the active card and bumped matching_cards
+      // by 1. Exclude it so a hidden-only/no-match target is still recognized.
+      const activeIsInTarget = target.cards.some((c) => c.id === activeCardId);
+      const realMatching = typeof target.matching_cards === 'number'
+        ? Math.max(0, target.matching_cards - (activeIsInTarget ? 1 : 0))
+        : undefined;
+      if (realMatching === 0) {
+        // Visually empty under the active filter and no real cards match the
+        // filter. The column still has hidden non-matching cards (truly-empty
+        // was handled above). Appending to the real end is unambiguous.
+        if (crossColumn) {
+          return { kind: 'append', payload: { column_id: targetColumnId } };
+        }
+        return { kind: 'blocked', reason: 'hidden-only-target' };
+      }
+    }
+    // Unknown matching state or unloaded/hidden matching cards: fail closed.
     return { kind: 'blocked', reason: 'hidden-only-target' };
   }
 

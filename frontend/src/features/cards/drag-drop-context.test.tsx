@@ -229,7 +229,9 @@ describe('DragDropContext', () => {
       updated_at: '2026-01-01T00:00:00.000Z',
     });
 
-    const makeColumn = (id: number, position: number, cards: Card[]): Column => ({
+    // Production columns always carry authoritative counts; seed them from the
+    // loaded cards unless a test specifically exercises unknown counts.
+    const makeColumn = (id: number, position: number, cards: Card[], omitCounts = false): Column => ({
       id,
       name: `Col ${id}`,
       position,
@@ -237,24 +239,25 @@ describe('DragDropContext', () => {
       created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       cards,
-    });
+      ...(omitCounts ? {} : { total_cards: cards.length, matching_cards: cards.length }),
+    } as Column);
 
-    const seedColumns = (queryClient: QueryClient, key: unknown[] = ['columns', 1]) => {
+    const seedColumns = (queryClient: QueryClient, key: unknown[] = ['columns', 1], omitCounts = false) => {
       const cardA = makeCard(10, 1, 0);
       const cardB = makeCard(11, 1, 1);
       const cardC = makeCard(12, 2, 0);
       queryClient.setQueryData<Column[]>(key, [
-        makeColumn(1, 0, [cardA, cardB]),
-        makeColumn(2, 1, [cardC]),
-        makeColumn(3, 2, []),
+        makeColumn(1, 0, [cardA, cardB], omitCounts),
+        makeColumn(2, 1, [cardC], omitCounts),
+        makeColumn(3, 2, [], omitCounts),
       ]);
       return { cardA, cardB, cardC };
     };
 
-    const renderHarness = (options?: { filters?: { search: string }; key?: unknown[]; observe?: boolean }) => {
+    const renderHarness = (options?: { filters?: { search: string }; key?: unknown[]; observe?: boolean; omitCounts?: boolean }) => {
       const queryClient = new QueryClient();
       const key = options?.key ?? ['columns', 1];
-      seedColumns(queryClient, key);
+      seedColumns(queryClient, key, options?.omitCounts ?? false);
       const seeded = queryClient.getQueryData<Column[]>(key)!;
       const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
       const setQueryDataSpy = vi.spyOn(queryClient, 'setQueryData');
@@ -355,6 +358,37 @@ describe('DragDropContext', () => {
       expect(after![1].cards.map((c) => c.id)).toEqual([12, 10]);
       expect(after![1].cards[0]).toBe(seeded![1].cards[0]);
       expect(setQueryDataSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('commits a column_id-only PATCH when dropping into an empty column after the live hover write', async () => {
+      const { queryClient } = renderHarness();
+      const seeded = queryClient.getQueryData<Column[]>(['columns', 1])!;
+      const cardA = seeded[0].cards[0];
+      startDrag(cardA);
+
+      // Live dragOver moves the card into the empty column (col 3).
+      dragOverToColumn(3);
+      flushAllRaf();
+      expect(queryClient.getQueryData<Column[]>(['columns', 1])![2].cards.map((c) => c.id)).toEqual([10]);
+
+      mockMutations.anchorMoveMutateAsync.mockClear();
+      await act(async () => {
+        dndHandlers.current?.onDragEnd?.({
+          operation: {
+            source: { ...source(cardA), data: { ...source(cardA).data, index: 0 } },
+            target: { id: 'column-3', data: { columnId: 3 } },
+          },
+          canceled: false,
+        });
+      });
+
+      // The originally empty target must resolve to an unambiguous append —
+      // not a blocked drop — even though the live write made it look occupied.
+      expect(mockMutations.anchorMoveMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockMutations.anchorMoveMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 10, data: { column_id: 3 } }),
+      );
+      expect(toastSpy).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Can't drop here" }));
     });
 
     it('cancels a pending dragOver frame on dragEnd so no stale write lands after the drop', async () => {
@@ -512,7 +546,7 @@ describe('DragDropContext', () => {
     it('blocked filtered drops do not mutate and re-announce repeated identical feedback with a nonce', async () => {
       const filters = { search: 'wip' };
       const key = ['columns', 1, filters];
-      const { queryClient } = renderHarness({ filters, key });
+      const { queryClient } = renderHarness({ filters, key, omitCounts: true });
       const seeded = queryClient.getQueryData<Column[]>(key)!;
       startDrag(seeded[0].cards[0]);
 
@@ -542,6 +576,42 @@ describe('DragDropContext', () => {
       expect(second).not.toBe(first); // zero-width space nonce alternates
       expect(toastSpy).toHaveBeenCalledTimes(2);
       expect(mockMutations.anchorMoveMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it('blocks a filtered container drop into a hidden-only target with matching cards but no visible anchors', async () => {
+      const filters = { search: 'wip' };
+      const key = ['columns', 1, filters];
+      const { queryClient } = renderHarness({ filters, key });
+      // Target col 2 has 5 hidden cards, 2 of which match the filter but none
+      // are loaded: visibleCount === 0 with realMatching > 0 => blocked
+      // 'hidden-only-target' (unlike matching_cards === 0, which appends).
+      const seeded = queryClient.getQueryData<Column[]>(key)!;
+      const custom = [
+        seeded[0],
+        { ...seeded[1], cards: [], total_cards: 5, matching_cards: 2 },
+        seeded[2],
+      ] as Column[];
+      queryClient.setQueryData<Column[]>(key, custom);
+      const stored = queryClient.getQueryData<Column[]>(key)!;
+      const cardA = stored[0].cards[0];
+      startDrag(cardA);
+
+      await act(async () => {
+        dndHandlers.current?.onDragEnd?.({
+          operation: {
+            source: { ...source(cardA), data: { ...source(cardA).data, index: 0 } },
+            target: { id: 'column-2', data: { columnId: 2 } },
+          },
+          canceled: false,
+        });
+      });
+
+      expect(screen.getByTestId('dnd-blocked-status').textContent).toContain(
+        "Can't drop here while filters are active.",
+      );
+      expect(toastSpy).toHaveBeenCalledWith({ title: "Can't drop here while filters are active." });
+      expect(mockMutations.anchorMoveMutateAsync).not.toHaveBeenCalled();
+      expect(queryClient.getQueryData<Column[]>(key)).toBe(stored);
     });
   });
 
